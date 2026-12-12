@@ -6,7 +6,9 @@ are too old to trade; it does not send orders yet.
 """
 import pandas as pd
 
+import config
 from pipeline.db import get_engine, load_to_db
+from src.risk.position_sizer import calculate_position_size
 
 READ_PENDING = """
     SELECT symbol, timeframe, open_time
@@ -62,12 +64,43 @@ def has_open_position(mt5, symbol):
     return any(p.magic == MAGIC for p in positions)
 
 
+def build_order(signal, bid, ask, sl_distance, balance):
+    """Return side, lot, price, sl and tp for a signal, or None if the lot is 0."""
+    # Same sizing and SL/TP rules as the backtest, so the two can be compared.
+    lot = calculate_position_size(
+        account_balance=balance,
+        risk_percent=config.RISK_PERCENT,
+        sl_distance=sl_distance,
+        contract_size=config.CONTRACT_SIZE,
+    )
+    # The stop is too wide to trade even the smallest lot within the risk limit.
+    if lot <= 0:
+        return None
+
+    # A buy fills at the ask and a sell at the bid.
+    if signal == 1:
+        side = "buy"
+        price = ask
+        sl = price - sl_distance
+        tp = price + sl_distance * config.TP_RATIO
+    elif signal == -1:
+        side = "sell"
+        price = bid
+        sl = price + sl_distance
+        tp = price - sl_distance * config.TP_RATIO
+    else:
+        raise ValueError(f"signal must be 1 or -1, got {signal}")
+
+    return {"side": side, "lot": lot, "price": price, "sl": sl, "tp": tp}
+
+
 if __name__ == "__main__":
     # Imported here because the library only exists on Windows.
     import MetaTrader5 as mt5
 
-    # Check the account before touching anything else.
-    require_demo(mt5)
+    # Check the account before touching anything else. account.balance is what
+    # the lot size is calculated from.
+    account = require_demo(mt5)
 
     df = pd.read_sql(READ_PENDING, get_engine())
     expired = df[is_expired(df["open_time"], pd.Timestamp.now(tz="UTC"))]

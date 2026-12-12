@@ -3,7 +3,14 @@ from types import SimpleNamespace
 import pandas as pd
 import pytest
 
-from executor.executor import MAGIC, has_open_position, is_expired, require_demo
+import config
+from executor.executor import (
+    MAGIC,
+    build_order,
+    has_open_position,
+    is_expired,
+    require_demo,
+)
 
 
 def test_is_expired():
@@ -54,3 +61,23 @@ def test_has_open_position():
 
     with pytest.raises(SystemExit):
         has_open_position(fake_positions(None), "BTCUSD")
+
+
+def test_build_order(monkeypatch):
+    # Fixed settings, so changing config.py does not break this test.
+    monkeypatch.setattr(config, "RISK_PERCENT", 0.03)
+    monkeypatch.setattr(config, "CONTRACT_SIZE", 1.0)
+    monkeypatch.setattr(config, "TP_RATIO", 2.2)
+    prices = {"bid": 100000, "ask": 100010, "balance": 300}
+
+    buy = build_order(1, sl_distance=500, **prices)
+    assert buy == {"side": "buy", "lot": 0.01, "price": 100010, "sl": 99510, "tp": pytest.approx(101110)}
+
+    sell = build_order(-1, sl_distance=500, **prices)
+    assert sell == {"side": "sell", "lot": 0.01, "price": 100000, "sl": 100500, "tp": pytest.approx(98900)}
+
+    # A stop this wide needs less than 0.01 lot.
+    assert build_order(1, sl_distance=1000, **prices) is None
+
+    with pytest.raises(ValueError):
+        build_order(0, sl_distance=500, **prices)
