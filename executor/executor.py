@@ -1,8 +1,9 @@
 """Turn pending signals into orders on an MT5 demo account.
 
-Run from the project root:  python -m executor.executor
-Runs on Windows with the MT5 terminal open. For now it only expires signals that
-are too old to trade; it does not send orders yet.
+Run from the project root:  python -m executor.executor   (stop with Ctrl+C)
+Runs on Windows with the MT5 terminal open. Every 10 seconds it expires signals
+that are too old to trade and prints the order each fresh one would send.
+Dry run: it does not send orders yet.
 """
 import pandas as pd
 
@@ -117,20 +118,28 @@ def dry_run(mt5, signals, balance):
 
 
 if __name__ == "__main__":
+    import time
+
     # Imported here because the library only exists on Windows.
     import MetaTrader5 as mt5
 
-    # Check the account before touching anything else. account.balance is what
-    # the lot size is calculated from.
-    account = require_demo(mt5)
+    # One engine for the whole run, not a new one on every round.
+    engine = get_engine()
+    print("executor started (dry run)", flush=True)
 
-    df = pd.read_sql(READ_PENDING, get_engine())
-    mask = is_expired(df["open_time"], pd.Timestamp.now(tz="UTC"))
-    expired = df[mask]
-    print(f"pending {len(df)}, expired {len(expired)}")
+    while True:
+        # Checked every round: it gives a fresh balance, and stops if the
+        # terminal has been switched to a non-demo account.
+        account = require_demo(mt5)
 
-    count = load_to_db(expired, EXPIRE_SIGNAL)
-    print(f"marked {count} as expired")
+        df = pd.read_sql(READ_PENDING, engine)
+        mask = is_expired(df["open_time"], pd.Timestamp.now(tz="UTC"))
 
-    fresh = df[~mask]
-    dry_run(mt5, fresh, account.balance)
+        # Only speak when something happens, so real events are easy to find.
+        count = load_to_db(df[mask], EXPIRE_SIGNAL)
+        if count:
+            print(f"marked {count} as expired")
+
+        dry_run(mt5, df[~mask], account.balance)
+
+        time.sleep(10)
