@@ -3,7 +3,7 @@ from types import SimpleNamespace
 import pandas as pd
 import pytest
 
-from executor.executor import is_expired, require_demo
+from executor.executor import MAGIC, has_open_position, is_expired, require_demo
 
 
 def test_is_expired():
@@ -38,3 +38,19 @@ def test_require_demo():
     ]:
         with pytest.raises(SystemExit):
             require_demo(mt5)
+
+
+def fake_positions(result):
+    return SimpleNamespace(positions_get=lambda symbol: result, last_error=lambda: "failed")
+
+
+def test_has_open_position():
+    mine = SimpleNamespace(magic=MAGIC)
+    manual = SimpleNamespace(magic=0)
+
+    assert not has_open_position(fake_positions(()), "BTCUSD")
+    assert not has_open_position(fake_positions((manual,)), "BTCUSD")
+    assert has_open_position(fake_positions((manual, mine)), "BTCUSD")
+
+    with pytest.raises(SystemExit):
+        has_open_position(fake_positions(None), "BTCUSD")

@@ -47,6 +47,21 @@ def require_demo(mt5):
     return info
 
 
+# Written on every order this bot sends, to tell its positions apart from trades
+# opened by hand. Do not change it while a position is open.
+MAGIC = 20261213
+
+
+def has_open_position(mt5, symbol):
+    """True when this bot already has a position open on `symbol`."""
+    positions = mt5.positions_get(symbol=symbol)
+    # None means the question failed, () means nothing is open. Trading without
+    # knowing could open a second position, so stop.
+    if positions is None:
+        raise SystemExit(f"cannot read positions: {mt5.last_error()}")
+    return any(p.magic == MAGIC for p in positions)
+
+
 if __name__ == "__main__":
     # Imported here because the library only exists on Windows.
     import MetaTrader5 as mt5
