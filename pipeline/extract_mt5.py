@@ -57,8 +57,21 @@ def extract_from_service():
     return pd.read_json(address)
 
 
+def check_newest_bar(df, now):
+    """Raise if the last bar that has closed by `now` is not in `df` yet."""
+    # At 13:05 the 13:00 bar is still forming, so the 12:00 bar is the one expected.
+    expected = now.floor("h") - pd.Timedelta(hours=1)
+    newest = pd.to_datetime(df["time"].max(), unit="s", utc=True)
+    if newest < expected:
+        raise SystemExit(f"newest bar is {newest}, expected {expected}")
+
+
 # Runs only when this file is executed, not when another module imports it.
 if __name__ == "__main__":
     df = extract_from_service()
     inserted = load_to_db(df, INSERT_RAW_PRICES)
     print(f"fetched {len(df)}, inserted {inserted}")
+
+    # MT5 can be a few minutes late with the new bar. Failing here (after saving
+    # what did arrive) makes Airflow retry the task.
+    check_newest_bar(df, pd.Timestamp.now(tz="UTC"))
