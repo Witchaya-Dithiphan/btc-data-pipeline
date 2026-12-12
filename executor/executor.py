@@ -11,10 +11,11 @@ from pipeline.db import get_engine, load_to_db
 from src.risk.position_sizer import calculate_position_size
 
 READ_PENDING = """
-    SELECT symbol, timeframe, open_time
-    FROM signals
-    WHERE status = 'pending'
-    ORDER BY open_time
+    SELECT F.symbol, F.timeframe, F.open_time, entry_signal, sl_distance, atr
+    FROM signals as S
+    INNER JOIN features as F USING (symbol, timeframe, open_time)
+    WHERE S.status = 'pending'
+    ORDER BY S.open_time
 """
 
 # The primary key picks the row. status = 'pending' stops this from overwriting a
@@ -93,6 +94,27 @@ def build_order(signal, bid, ask, sl_distance, balance):
 
     return {"side": side, "lot": lot, "price": price, "sl": sl, "tp": tp}
 
+def dry_run(mt5, signals, balance):
+    """Print the order each fresh signal would send. Sends nothing."""
+    for signal in signals.itertuples():
+        bar = f"{signal.symbol} {signal.open_time}"
+
+        # One position at a time, as in the backtest.
+        if has_open_position(mt5, signal.symbol):
+            print(f"{bar}: skip, a position is already open")
+            continue
+
+        # The current price, read at the moment the order would be sent.
+        tick = mt5.symbol_info_tick(signal.symbol)
+        if tick is None:
+            raise SystemExit(f"cannot read the price: {mt5.last_error()}")
+
+        order = build_order(signal.entry_signal, tick.bid, tick.ask, signal.sl_distance, balance)
+        if order is None:
+            print(f"{bar}: skip, stop too wide for the risk limit")
+        else:
+            print(f"{bar}: would send {order}")
+
 
 if __name__ == "__main__":
     # Imported here because the library only exists on Windows.
@@ -103,8 +125,12 @@ if __name__ == "__main__":
     account = require_demo(mt5)
 
     df = pd.read_sql(READ_PENDING, get_engine())
-    expired = df[is_expired(df["open_time"], pd.Timestamp.now(tz="UTC"))]
+    mask = is_expired(df["open_time"], pd.Timestamp.now(tz="UTC"))
+    expired = df[mask]
     print(f"pending {len(df)}, expired {len(expired)}")
 
     count = load_to_db(expired, EXPIRE_SIGNAL)
     print(f"marked {count} as expired")
+
+    fresh = df[~mask]
+    dry_run(mt5, fresh, account.balance)

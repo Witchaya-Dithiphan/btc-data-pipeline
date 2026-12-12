@@ -7,6 +7,7 @@ import config
 from executor.executor import (
     MAGIC,
     build_order,
+    dry_run,
     has_open_position,
     is_expired,
     require_demo,
@@ -81,3 +82,24 @@ def test_build_order(monkeypatch):
 
     with pytest.raises(ValueError):
         build_order(0, sl_distance=500, **prices)
+
+
+def test_dry_run(monkeypatch, capsys):
+    monkeypatch.setattr(config, "RISK_PERCENT", 0.03)
+    monkeypatch.setattr(config, "CONTRACT_SIZE", 1.0)
+    signals = pd.DataFrame(
+        {"symbol": ["BTCUSD"], "open_time": ["14:00"], "entry_signal": [1], "sl_distance": [500.0]}
+    )
+    positions = ()
+    mt5 = SimpleNamespace(
+        positions_get=lambda symbol: positions,
+        symbol_info_tick=lambda symbol: SimpleNamespace(bid=100000, ask=100010),
+        last_error=lambda: "failed",
+    )
+
+    dry_run(mt5, signals, balance=300)
+    assert "would send" in capsys.readouterr().out
+
+    positions = (SimpleNamespace(magic=MAGIC),)
+    dry_run(mt5, signals, balance=300)
+    assert "already open" in capsys.readouterr().out
