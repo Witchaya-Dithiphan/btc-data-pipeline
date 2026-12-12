@@ -1,4 +1,5 @@
 from types import SimpleNamespace
+from unittest.mock import MagicMock
 
 import pandas as pd
 import pytest
@@ -6,10 +7,13 @@ import pytest
 import config
 from executor.executor import (
     MAGIC,
+    already_sent,
     build_order,
+    claim,
     dry_run,
     has_open_position,
     is_expired,
+    make_client_id,
     require_demo,
 )
 
@@ -103,3 +107,46 @@ def test_dry_run(monkeypatch, capsys):
     positions = (SimpleNamespace(magic=MAGIC),)
     dry_run(mt5, signals, balance=300)
     assert "already open" in capsys.readouterr().out
+
+
+def fake_engine(rowcount):
+    """An engine whose UPDATE reports `rowcount` changed rows."""
+    conn = MagicMock()
+    conn.execute.return_value.rowcount = rowcount
+    engine = MagicMock()
+    engine.begin.return_value.__enter__.return_value = conn
+    return engine
+
+
+def test_claim():
+    signal = MagicMock()
+    signal._asdict.return_value = {}
+
+    assert claim(fake_engine(1), signal)
+    assert not claim(fake_engine(0), signal)
+
+
+def test_make_client_id():
+    assert make_client_id(pd.Timestamp("2026-12-13 14:00", tz="UTC")) == "botf-1797170400"
+
+
+def fake_history(positions=(), orders=(), history=()):
+    return SimpleNamespace(
+        positions_get=lambda: positions,
+        orders_get=lambda: orders,
+        history_orders_get=lambda start, end: history,
+        last_error=lambda: "failed",
+    )
+
+
+def test_already_sent():
+    now = pd.Timestamp("2026-12-13 15:00", tz="UTC")
+    ours = SimpleNamespace(comment="botf-1")
+    other = SimpleNamespace(comment="manual")
+
+    assert not already_sent(fake_history(positions=(other,)), "botf-1", now)
+    for place in ["positions", "orders", "history"]:
+        assert already_sent(fake_history(**{place: (other, ours)}), "botf-1", now)
+    for place in ["positions", "orders", "history"]:
+        with pytest.raises(SystemExit):
+            already_sent(fake_history(**{place: None}), "botf-1", now)

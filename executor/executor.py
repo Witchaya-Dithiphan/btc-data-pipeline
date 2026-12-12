@@ -6,6 +6,7 @@ that are too old to trade and prints the order each fresh one would send.
 Dry run: it does not send orders yet.
 """
 import pandas as pd
+from sqlalchemy import text
 
 import config
 from pipeline.db import get_engine, load_to_db
@@ -30,6 +31,14 @@ EXPIRE_SIGNAL = """
         AND status = 'pending'
 """
 
+CLAIM_SIGNAL = """
+    UPDATE signals
+    SET status = 'sending', updated_at = now()
+    WHERE symbol = :symbol
+        AND timeframe = :timeframe
+        AND open_time = :open_time
+        AND status = 'pending'
+"""
 
 def is_expired(open_time, now):
     """True when the bar closed more than 15 minutes before `now`."""
@@ -115,6 +124,43 @@ def dry_run(mt5, signals, balance):
             print(f"{bar}: skip, stop too wide for the risk limit")
         else:
             print(f"{bar}: would send {order}")
+
+
+def claim(engine, signal):
+    """Mark the signal as being sent. False if it was not pending any more."""
+    # Done before sending, so the next round cannot pick the same signal up. If two
+    # executors run at once, only one of them gets the row.
+    with engine.begin() as conn:
+        result = conn.execute(text(CLAIM_SIGNAL), signal._asdict())
+    return result.rowcount == 1
+
+
+def make_client_id(open_time):
+    """botf-<open_time as epoch seconds>"""
+    # Built from the signal alone, so the same bar always gets the same id, even
+    # after a restart. It goes into the order comment in MT5.
+    return f"botf-{int(open_time.timestamp())}"
+
+
+def already_sent(mt5, client_id, now):
+    """True when MT5 already has an order or position with this comment."""
+    # A sent order can be in any of the three: still open, still waiting, or
+    # finished (for example closed by SL or TP). The extra day ahead allows for
+    # the broker's server clock not being UTC.
+    found = [
+        mt5.positions_get(),
+        mt5.orders_get(),
+        mt5.history_orders_get(now - pd.Timedelta(days=7), now + pd.Timedelta(days=1)),
+    ]
+    for group in found:
+        # None means the question failed. Answering "not sent" without knowing
+        # could send the order twice, so stop.
+        if group is None:
+            raise SystemExit(f"cannot read orders: {mt5.last_error()}")
+        for item in group:
+            if item.comment == client_id:
+                return True
+    return False
 
 
 if __name__ == "__main__":
