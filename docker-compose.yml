@@ -24,5 +24,37 @@ services:
       timeout: 5s
       retries: 10
 
+  # Runs the hourly pipeline. standalone = every Airflow component in one
+  # container with SQLite metadata: for development only, not production.
+  airflow:
+    # our own image: the official one plus the libraries the pipeline needs
+    build: ./docker/airflow/
+    command: standalone
+    restart: unless-stopped
+    environment:
+      AIRFLOW__CORE__LOAD_EXAMPLES: "false"
+      # The pipeline reads the same variables as on Windows; only the addresses
+      # differ, because localhost inside a container is the container itself.
+      DB_HOST: data-db
+      DB_PORT: "5432"
+      DB_USER: ${DB_USER:?set it in .env}
+      DB_PASSWORD: ${DB_PASSWORD:?set it in .env}
+      DB_NAME: ${DB_NAME:?set it in .env}
+      # MT5 only runs on Windows, so bars come from pipeline/mt5_service.py on the host
+      MT5_SYMBOL: ${MT5_SYMBOL:?set it in .env}
+      MT5_SERVICE_URL: http://host.docker.internal:${MT5_SERVICE_PORT:?set it in .env}
+      # lets `import pipeline`, `import src` and `import config` work
+      PYTHONPATH: /opt/project
+    ports:
+      - "127.0.0.1:${AIRFLOW_PORT:?set it in .env}:8080"
+    volumes:
+      - airflow-data:/opt/airflow      # Airflow metadata (SQLite) and login password
+      - ./dags:/opt/airflow/dags       # our DAG files
+      # only the code, read-only: mounting the whole project would expose .env
+      - ./pipeline:/opt/project/pipeline:ro
+      - ./src:/opt/project/src:ro
+      - ./config.py:/opt/project/config.py:ro
+
 volumes:
   data-db:
+  airflow-data:
