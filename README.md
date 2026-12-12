@@ -60,7 +60,7 @@ Every task runs one module with the same command you can run by hand, so the log
 |---|---|---|
 | `catchup` | `False` | Extract only fetches the latest candles, so rerunning missed hours would recover nothing |
 | `max_active_runs` | 1 | Two runs never work on the same tables at once |
-| `retries` | 2, 30 seconds apart | Gives a late candle or a busy terminal another chance. Anything slower is picked up by the next hourly run |
+| `retries` | 4, 30 seconds apart | Gives a late candle or a busy terminal another chance. Anything slower is picked up by the next hourly run |
 | `retries` on `quality` | 0 | Checking the same bad data again gives the same result |
 | `execution_timeout` | 1 minute | A hung request must not block the following hours |
 
