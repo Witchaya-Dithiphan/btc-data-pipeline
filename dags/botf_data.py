@@ -21,11 +21,13 @@ with DAG(
     max_active_runs=1,
     default_args={
         # extract fails on purpose when the newest bar is not there yet
-        "retries": 2,
-        "retry_delay": timedelta(minutes=2),
+        "retries": 4,
+        "retry_delay": timedelta(seconds=30),
         # a hung request must not block the following hours
         "execution_timeout": timedelta(minutes=1),
     },
+    description="Hourly BTCUSD bars: extract, clean, check quality, features, signals",
+    tags=["btc", "etl"],
 ):
     extract = BashOperator(task_id="extract", bash_command="python -m pipeline.extract_mt5")
     clean = BashOperator(task_id="clean", bash_command="python -m pipeline.clean")
