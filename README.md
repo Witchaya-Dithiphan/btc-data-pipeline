@@ -1,8 +1,8 @@
 # BTC Data Pipeline
 
-An hourly ETL pipeline for Bitcoin price data. Apache Airflow pulls BTCUSD 1-hour candles from MetaTrader 5, keeps the raw data, cleans it, checks its quality, computes features and produces trading signals, all stored in PostgreSQL.
+An hourly ETL pipeline for Bitcoin price data, with an executor that turns its signals into orders. Apache Airflow pulls BTCUSD 1-hour candles from MetaTrader 5, keeps the raw data, cleans it, checks its quality, computes features and produces trading signals in PostgreSQL. A separate process sends those signals as orders to a demo account and records what happened.
 
-> **Status: in progress.** The data pipeline is scheduled with Airflow on a single Windows machine. Order execution on a demo account is designed but not built yet. See [Progress](#progress).
+> **Status: in progress.** The pipeline runs on a schedule and the executor places real orders on a demo account. Syncing trade results back (profit and loss) is not built yet. See [Progress](#progress).
 
 ## Architecture
 
@@ -15,17 +15,18 @@ flowchart LR
     Q --> QC[(quality_checks)]
     Q -->|pass| F[(features)]
     F --> S[(signals)]
-    S -.-> EX[executor]
-    EX -.->|orders| MT5
+    S -->|pending| EX[executor<br/>Windows]
+    EX -->|orders| MT5
+    EX --> O[(orders)]
     MT5 -.->|sync results| D[(deals)]
 
     classDef planned stroke-dasharray: 5 5
-    class EX,D planned
+    class D planned
 ```
 
 Dashed parts are planned.
 
-The MetaTrader 5 Python library only works on Windows, while Airflow runs in a Linux container. A small HTTP service on the Windows host reads the candles and hands them to the pipeline. It cannot place orders.
+The MetaTrader 5 Python library only works on Windows, while Airflow runs in a Linux container. A small HTTP service on the Windows host reads the candles and hands them to the pipeline. It cannot place orders. The executor runs directly on Windows and talks to MetaTrader 5 and the database itself.
 
 ```mermaid
 flowchart LR
@@ -64,6 +65,52 @@ Every task runs one module with the same command you can run by hand, so the log
 | `retries` on `quality` | 0 | Checking the same bad data again gives the same result |
 | `execution_timeout` | 1 minute | A hung request must not block the following hours |
 
+## Order execution
+
+`executor/executor.py` checks the `signals` table every 10 seconds. It is not an Airflow task on purpose: a retried task could send the same order twice.
+
+```mermaid
+flowchart TD
+    P[pending signal] --> E{older than<br/>15 minutes?}
+    E -->|yes| X[expired]
+    E -->|no| C[claim: status = sending]
+    C --> A{already in<br/>MT5 history?}
+    A -->|yes| SENT[sent, nothing new is sent]
+    A -->|no| O{position open<br/>or stop too wide?}
+    O -->|yes| SK[skipped]
+    O -->|no| K{order_check<br/>passes?}
+    K -->|no| F[failed]
+    K -->|yes| W[write the orders row] --> S[order_send] --> R[record the answer:<br/>sent or failed]
+```
+
+| Rule | Why |
+|---|---|
+| Dry run unless started with `--send` | A mistyped command cannot place an order |
+| Stops if the account is not a demo account, checked every round | It must never touch real money |
+| Signals expire 15 minutes after their candle closed | The price the signal was based on has passed. This also covers the old `pending` rows created from history |
+| A signal is claimed with `UPDATE ... WHERE status = 'pending'` | Two executors cannot both take it |
+| The order comment is `<symbol>-<timeframe>-<candle time>`, and MT5 is searched for it before sending | Prevents a second order even if the database lost the record |
+| The `orders` row is written before sending, with one order per signal enforced by `UNIQUE` | A crash still leaves a record |
+| If `order_send` gives no answer, the program stops and the signal stays `sending` | The order may have gone out, so it is not sent again |
+| Lot size uses the live account balance, one position at a time | Same risk rules as the backtest |
+
+```bash
+python -m executor.executor          # dry run: print the orders, send nothing
+python -m executor.executor --send   # send to the demo account
+```
+
+A dry run sends nothing, but it still marks old signals `expired`. Sending needs the **Algo Trading** button in the terminal to be on.
+
+### Tested against the demo account
+
+A test signal was set by hand on the latest candle, because real signals are not frequent.
+
+| Run | Result |
+|---|---|
+| Algo Trading off | `failed`, retcode 10027 stored on the order |
+| Algo Trading on | Order filled with stop-loss and take-profit, retcode 10009, 0.17 s to answer, 5.24 USD from the requested price |
+| Same candle again, after the position was closed and the database row deleted | No second order: found in the MT5 history |
+
 ## Data model
 
 ```mermaid
@@ -71,6 +118,8 @@ erDiagram
     raw_prices ||..o| prices : "cleaned into (no FK)"
     prices ||--o| features : "FK, cascade delete"
     prices ||..o| signals : "same candle (no FK)"
+    signals ||--o| orders : "FK + UNIQUE, one order per signal"
+    orders ||..o{ deals : "mt5_order (no FK)"
 
     raw_prices {
         text symbol PK
@@ -121,9 +170,39 @@ erDiagram
         int trend_signal
         int volume_signal
         int entry_signal "1 buy, -1 sell, 0 none"
-        text status "pending, or NULL if no trade"
+        text status "NULL if no trade"
         timestamptz created_at
         timestamptz updated_at
+    }
+
+    orders {
+        int id PK
+        text client_id UK "also the MT5 comment"
+        text symbol FK,UK
+        text timeframe FK,UK
+        timestamptz open_time FK,UK
+        text side
+        numeric lot
+        numeric balance_at_send
+        numeric req_price
+        numeric sl
+        numeric tp
+        numeric spread_at_send
+        double atr
+        double sl_distance
+        numeric fill_price "NULL if failed"
+        bigint mt5_order UK "NULL if failed"
+        int retcode
+        text status
+        timestamptz sent_at
+        numeric latency_sec
+    }
+
+    deals {
+        bigint ticket PK
+        bigint position_id
+        bigint mt5_order
+        numeric profit
     }
 
     quality_checks {
@@ -137,7 +216,7 @@ erDiagram
     }
 ```
 
-A `schema_migrations` table records which files in `sql/` have already been applied.
+A signal that needs a trade moves from `pending` to `sent`, `skipped`, `failed` or `expired`. `deals` and `executor_heartbeat` have tables but nothing writes to them yet. A `schema_migrations` table records which files in `sql/` have already been applied.
 
 ## Design decisions
 
@@ -197,14 +276,6 @@ A breakout trend-following strategy on 1-hour candles. It buys only when all thr
 
 Selling is the mirror image. The stop-loss is 1.8 × ATR and the take-profit is 2.2 × the stop-loss distance. A separate backtest engine (`src/execution/`) simulates it using 1-minute data.
 
-## Planned: order execution
-
-Not built yet. This is the design.
-
-- **A separate executor sends the orders, not Airflow.** A retried Airflow task could send the same order twice. The `signals` table is the contract: the pipeline writes `pending` signals and the executor picks them up.
-- **Old signals expire.** The executor must not trade on signals whose price has already passed, including the `pending` rows created from history.
-- **Orders and results are stored separately.** `orders` is what the system asked for; `deals` is what the broker actually did, synced back for profit and loss queries.
-
 ## Run it
 
 Requires Windows with Docker Desktop, Python, and a MetaTrader 5 terminal logged in to a demo account.
@@ -232,6 +303,8 @@ Get the Airflow password, open http://127.0.0.1:8080, sign in as `admin` and tur
 docker compose exec airflow cat /opt/airflow/simple_auth_manager_passwords.json.generated
 ```
 
+Then start the executor (see [Order execution](#order-execution)).
+
 For the schedule to keep running, the MetaTrader terminal, `mt5_service` and Docker must stay open, the machine must not sleep, and its clock must be correct.
 
 Run the tests with `python -m pytest`.
@@ -240,12 +313,13 @@ Run the tests with `python -m pytest`.
 
 ```
 dags/        the Airflow DAG
+executor/    sends orders to the demo account
 pipeline/    ETL steps, backfill and mt5_service
 sql/         table definitions, applied in order
 scripts/     migrations and backtest runners
 src/         trading strategy, risk sizing and backtest engine
 docker/      database initialisation and the Airflow image
-tests/       unit tests
+tests/       unit tests, using a fake MT5
 ```
 
 ## Tech stack
@@ -261,12 +335,19 @@ Python, pandas, SQLAlchemy, PostgreSQL, Apache Airflow, Docker Compose, MetaTrad
 - [x] Data quality checks
 - [x] Features and signals
 - [x] Airflow orchestration
-- [ ] Order execution on the demo account
-- [ ] More tests and CI (trading rules and the late-candle check are tested today)
+- [x] Order execution on the demo account
+- [ ] Sync deals back and report profit and loss
+- [ ] Executor heartbeat and recovery of signals left in `sending`
+- [ ] CI (tests run locally today)
 
 ## Known limitations
 
 - Everything depends on one Windows machine. There is no alerting when a run fails.
+- The executor stops on an MT5 or database error and is not restarted automatically. Nothing reports that it has stopped.
+- A signal left in `sending` by a crash needs to be checked by hand.
+- The duplicate check looks back 7 days in MT5 history.
+- Stop-loss and take-profit are set from the requested price, so slippage changes the real risk slightly.
+- The executor assumes a symbol with 2 decimals and the contract size in `config.py`.
 - Extract asks for the latest candles, not the ones for its run's time window, so an old run cannot be replayed. Gaps are filled with `backfill`.
 - Features and signals that already exist are not recalculated when older history is added, although a longer history changes EMA200.
 - The quality checks pass on an empty `prices` table.
