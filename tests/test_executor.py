@@ -18,11 +18,13 @@ from executor.executor import (
     claim,
     deals_to_df,
     dry_run,
+    find_deal,
     get_bot_deals,
     has_open_position,
     is_expired,
     make_client_id,
     record_result,
+    recover,
     require_demo,
     save_order,
     send_signal,
@@ -338,3 +340,47 @@ def test_beat():
     conn = engine.begin.return_value.__enter__.return_value
     assert str(conn.execute.call_args.args[0]) == executor.BEAT
 
+
+
+def test_find_deal():
+    mt5 = MagicMock()
+    ours = SimpleNamespace(comment="botf-1")
+    mt5.history_deals_get.return_value = (SimpleNamespace(comment="manual"), ours)
+    now = pd.Timestamp("2026-12-14", tz="UTC")
+
+    assert find_deal(mt5, "botf-1", now) is ours
+    assert find_deal(mt5, "botf-2", now) is None
+    # The window has to reach past `now`, for a broker clock ahead of UTC.
+    assert mt5.history_deals_get.call_args.args[1] > now
+    mt5.history_deals_get.return_value = None
+    with pytest.raises(SystemExit):
+        find_deal(mt5, "botf-1", now)
+
+
+@pytest.mark.parametrize(
+    "found, order_id, status",
+    [
+        (True, 12.0, "sent"),
+        (False, 12.0, "failed"),
+        (False, None, "pending"),
+        (False, float("nan"), "pending"),
+    ],
+)
+def test_recover(monkeypatch, found, order_id, status):
+    closed, saved = [], []
+    deal = SimpleNamespace(order=55, price=100010.0, time=1797181432) if found else None
+    monkeypatch.setattr(executor, "find_deal", lambda *a: deal)
+    monkeypatch.setattr(executor, "set_status", lambda s, new: closed.append(new))
+    monkeypatch.setattr(executor, "load_to_db", lambda df, sql: saved.append((df, sql)))
+    open_time = pd.Timestamp("2026-12-13 14:00", tz="UTC")
+    signal = SimpleNamespace(symbol="BTCUSD", timeframe="H1", open_time=open_time, id=order_id)
+
+    recover(None, None, signal, open_time)
+
+    assert closed == [status]
+    # The orders table is only touched when there is a row to close.
+    assert len(saved) == (0 if pd.isna(order_id) else 1)
+    for df, sql in saved:
+        assert set(re.findall(r":(\w+)", sql)) == set(df.columns)
+        assert df.loc[0, "status"] == status
+        assert (df.loc[0, "mt5_order"] == 55) == found

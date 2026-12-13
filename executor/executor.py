@@ -87,6 +87,15 @@ BEAT = """
     ON CONFLICT (id) DO UPDATE SET beat_at = now()
 """
 
+# Signals left in 'sending' by a crash. id is NULL when no order row was saved.
+READ_SENDING = """
+    SELECT S.symbol, S.timeframe, S.open_time, O.id
+    FROM signals as S
+    LEFT JOIN orders as O USING (symbol, timeframe, open_time)
+    WHERE S.status = 'sending'
+    ORDER BY S.open_time
+"""
+
 
 def is_expired(open_time, now):
     """True when the bar closed more than 15 minutes before `now`."""
@@ -395,6 +404,59 @@ def beat(engine):
         conn.execute(text(BEAT))
 
 
+def find_deal(mt5, client_id, now):
+    """The deal whose comment is `client_id`, or None if MT5 has none."""
+    # The extra day ahead allows for the broker's server clock not being UTC.
+    # shortcut: looks back 7 days, widen it if a signal can stay stuck longer.
+    deals = mt5.history_deals_get(now - pd.Timedelta(days=7), now + pd.Timedelta(days=1))
+    # None means the question failed, which is not the same as "not found".
+    if deals is None:
+        raise SystemExit(f"cannot read deals: {mt5.last_error()}")
+    for deal in deals:
+        if deal.comment == client_id:
+            return deal
+    return None
+
+
+def recover(engine, mt5, signal, now):
+    """Close a signal that was left in 'sending' by a crash.
+
+    `signal` is a row of READ_SENDING. In MT5: sent. Not in MT5 but it has an
+    orders row: failed, because it may have gone out. No orders row: it was never
+    sent, so it goes back to pending.
+    """
+    deal = find_deal(mt5, make_client_id(signal), now)
+    # id comes from `orders`, so it is empty (None or NaN) when there is no row.
+    has_order = not pd.isna(signal.id)
+
+    if deal is not None:
+        status = "sent"
+    elif has_order:
+        status = "failed"
+    else:
+        status = "pending"
+
+    # UPDATE_ORDER only changes a row that is still 'sending'. mt5_order has to be
+    # filled, because v_trades joins the order to its deals with it.
+    if has_order:
+        row = {
+            "symbol": signal.symbol,
+            "timeframe": signal.timeframe,
+            "open_time": signal.open_time,
+            "status": status,
+            "mt5_order": deal.order if deal is not None else None,
+            "fill_price": deal.price if deal is not None else None,
+            "sent_at": pd.to_datetime(deal.time, unit="s", utc=True) if deal is not None else None,
+            # The broker's answer was lost with the crash.
+            "retcode": None,
+            "latency_sec": None,
+        }
+        load_to_db(pd.DataFrame([row]), UPDATE_ORDER)
+
+    set_status(signal, status)
+    print(f"{signal.symbol} {signal.open_time}: recovered as {status}")
+
+
 if __name__ == "__main__":
     # Imported here because the library only exists on Windows.
     import MetaTrader5 as mt5
@@ -410,9 +472,9 @@ if __name__ == "__main__":
         # Checked every round: it gives a fresh balance, and stops if the
         # terminal has been switched to a non-demo account.
         account = require_demo(mt5)
-
+        now = pd.Timestamp.now(tz="UTC")
         df = pd.read_sql(READ_PENDING, engine)
-        mask = is_expired(df["open_time"], pd.Timestamp.now(tz="UTC"))
+        mask = is_expired(df["open_time"], now)
 
         # Only speak when something happens, so real events are easy to find.
         count = load_to_db(df[mask], EXPIRE_SIGNAL)
@@ -420,13 +482,16 @@ if __name__ == "__main__":
             print(f"marked {count} as expired")
 
         if send:
+            # First, close whatever an earlier run left half done.
+            for signal in pd.read_sql(READ_SENDING, engine).itertuples():
+                recover(engine, mt5, signal, now)
             for signal in df[~mask].itertuples():
                 send_signal(engine, mt5, signal, account.balance)
         else:
             dry_run(mt5, df[~mask], account.balance)
 
         # In both modes: it only reads MT5, and SL or TP can close a trade any time.
-        new_deals = sync_deals(mt5, pd.Timestamp.now(tz="UTC"))
+        new_deals = sync_deals(mt5, now)
         if new_deals:
             print(f"added {new_deals} deals to the database")
 
