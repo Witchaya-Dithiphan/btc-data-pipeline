@@ -359,11 +359,14 @@ SELECT check_name, severity,
        count(*) AS runs,
        count(*) FILTER (WHERE n_rows > 0) AS runs_with_problems
 FROM quality_checks
+WHERE checked_at >= '2026-12-12'
 GROUP BY 1, 2
 ORDER BY 1;
 ```
 
 </details>
+
+Counted from 12 December. Earlier runs were made while the checks were still being written; they stay in the table, including the ones that found 9 missing candles.
 
 ## Design decisions
 
