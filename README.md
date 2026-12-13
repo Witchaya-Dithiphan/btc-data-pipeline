@@ -4,7 +4,7 @@
 
 An hourly ETL pipeline for Bitcoin price data, with an executor that turns its signals into orders. Apache Airflow pulls BTCUSD 1-hour candles from MetaTrader 5, keeps the raw data, cleans it, checks its quality, computes features and produces trading signals in PostgreSQL. A separate process sends those signals as orders to a demo account, then copies what the broker actually did back into the database.
 
-> **Status: working end to end** on one Windows machine with a demo account, from the hourly data load to the trade results. See [Progress](#progress) for what is left.
+> **Status: working end to end** on one Windows machine with a demo account, from the hourly data load to the trade results. See [Known limitations](#known-limitations) for what it does not do yet.
 
 ## Highlights
 
@@ -25,35 +25,53 @@ A trade sent by the executor, in the history of the demo account. The comment is
 
 ## Architecture
 
+How the data flows:
+
 ```mermaid
 flowchart LR
-    MT5[MetaTrader 5<br/>demo account] --> SVC[mt5_service<br/>read-only HTTP, Windows]
-    SVC -->|extract| RAW[(raw_prices)]
-    RAW -->|clean| P[(prices)]
-    P --> Q{quality<br/>checks}
+    MT5[MetaTrader 5<br/>demo account]
+
+    subgraph HOURLY[Airflow, every hour]
+        direction LR
+        RAW[(raw_prices)] -->|clean| P[(prices)]
+        P --> Q{quality<br/>checks}
+        Q -->|pass| F[(features)]
+        F --> S[(signals)]
+    end
+
+    MT5 --> SVC[mt5_service<br/>read-only HTTP]
+    SVC -->|extract| RAW
     Q --> QC[(quality_checks)]
-    Q -->|pass| F[(features)]
-    F --> S[(signals)]
-    S -->|pending| EX[executor<br/>Windows]
-    EX -->|orders| MT5
+
+    S -->|pending| EX[executor<br/>every 10 seconds]
+    EX <-->|send orders,<br/>read history| MT5
     EX --> O[(orders)]
-    MT5 -->|sync results| D[(deals)]
+    EX -->|sync| D[(deals)]
+    EX --> HB[(executor_heartbeat)]
+    HB -.->|is it alive?| Q
     O --> V[v_trades view]
     D --> V
 ```
 
-The MetaTrader 5 Python library only works on Windows, while Airflow runs in a Linux container. A small HTTP service on the Windows host reads the candles and hands them to the pipeline. It cannot place orders. The executor runs directly on Windows and talks to MetaTrader 5 and the database itself.
+Where each part runs:
 
 ```mermaid
 flowchart LR
     subgraph WIN[Windows host]
-        MT5[MetaTrader 5] --- SVC[mt5_service :8000]
+        MT5[MetaTrader 5]
+        SVC[mt5_service :8000]
+        EX[executor]
     end
     subgraph DOCKER[Docker Compose]
         AF[airflow] --> DB[(data-db<br/>PostgreSQL)]
     end
+    SVC --> MT5
+    EX <--> MT5
     AF -->|host.docker.internal| SVC
+    EX <-->|localhost| DB
 ```
+
+The MetaTrader 5 Python library only works on Windows, while Airflow runs in a Linux container. A small HTTP service on the Windows host reads the candles and hands them to the pipeline. It cannot place orders. The executor runs directly on Windows and talks to MetaTrader 5 and the database itself.
 
 ## The hourly DAG
 
@@ -67,7 +85,7 @@ extract -> clean -> quality -> features -> signals
 |---|---|---|---|---|
 | extract | `pipeline/extract_mt5.py` | `mt5_service` | `raw_prices` | Loads the latest closed candles exactly as the broker sends them |
 | clean | `pipeline/clean.py` | `raw_prices` | `prices` | Converts Unix time to UTC timestamps and the spread to US dollars |
-| quality | `pipeline/quality.py` | `prices` | `quality_checks` | Validates the data and stops the run if it cannot be trusted |
+| quality | `pipeline/quality.py` | `prices`, `executor_heartbeat` | `quality_checks` | Validates the data and stops the run if it cannot be trusted. Also warns if the executor has gone quiet |
 | features | `pipeline/features.py` | `prices` | `features` | Computes EMA200, Bollinger Bands, average volume and ATR |
 | signals | `pipeline/signals.py` | `features`, `prices` | `signals` | Decides buy, sell or nothing for each candle |
 
@@ -287,7 +305,7 @@ erDiagram
     }
 ```
 
-A signal that needs a trade moves from `pending` to `sent`, `skipped`, `failed` or `expired`. `v_trades` is a view over `orders` and `deals`. `executor_heartbeat` holds one row, the time the executor last finished a round. A `schema_migrations` table records which files in `sql/` have already been applied.
+A signal that needs a trade starts as `pending`. It becomes `expired` if it gets too old, or `sending` while the executor works on it, and then `sent`, `skipped` or `failed`. An order closed by crash recovery has no `retcode` or `latency_sec`, because the broker's answer was lost. `v_trades` is a view over `orders` and `deals`. `executor_heartbeat` holds one row, the time the executor last finished a round. A `schema_migrations` table records which files in `sql/` have already been applied.
 
 ## Querying the data
 
@@ -473,15 +491,17 @@ dags/        the Airflow DAG
 executor/    sends orders to the demo account
 pipeline/    ETL steps, backfill and mt5_service
 sql/         table definitions, applied in order
-scripts/     migrations and backtest runners
+scripts/     migrations, backtest data download and backtest runners
 src/         trading strategy, risk sizing and backtest engine
 docker/      database initialisation and the Airflow image
 tests/       unit tests, using a fake MT5
+notebooks/   backtest analysis
+.github/     runs the tests on every push
 ```
 
 ## Tech stack
 
-Python, pandas, SQLAlchemy, PostgreSQL, Apache Airflow, Docker Compose, MetaTrader 5.
+Python, pandas, SQLAlchemy, PostgreSQL, Apache Airflow, Docker Compose, MetaTrader 5, pytest, GitHub Actions.
 
 ## Progress
 
