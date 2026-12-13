@@ -47,6 +47,16 @@ INSERT_ORDER = """
     VALUES (:client_id, :symbol, :timeframe, :open_time, :side, :lot, :balance_at_send, :req_price, :sl, :tp, :spread_at_send, :atr, :sl_distance, 'sending')
 """
 
+# Fills in the broker's answer. status = 'sending' stops a result that is already
+# recorded from being overwritten.
+UPDATE_ORDER = """
+    UPDATE orders
+    SET retcode = :retcode, fill_price = :fill_price, mt5_order = :mt5_order, sent_at = :sent_at, latency_sec = :latency_sec, status = :status
+    WHERE symbol = :symbol
+        AND timeframe = :timeframe
+        AND open_time = :open_time
+        AND status = 'sending'
+"""
 
 def is_expired(open_time, now):
     """True when the bar closed more than 15 minutes before `now`."""
@@ -225,6 +235,27 @@ def check_order(mt5, request):
         print(f"order rejected: {result.retcode} {result.comment}")
         return False
     return True
+
+def record_result(signal, result, sent_at, latency):
+    """Save the broker's answer on the order row and return "sent" or "failed"."""
+    # 10009 is MT5's "done" for order_send.
+    ok = result.retcode == 10009
+    status = "sent" if ok else "failed"
+    row = {
+        "symbol": signal.symbol,
+        "timeframe": signal.timeframe,
+        "open_time": signal.open_time,
+        "retcode": result.retcode,
+        # A failed send reports 0. Store NULL: mt5_order is UNIQUE, so a second 0
+        # would be rejected.
+        "fill_price": result.price if ok else None,
+        "mt5_order": result.order if ok else None,
+        "sent_at": sent_at,
+        "latency_sec": latency,
+        "status": status,
+    }
+    load_to_db(pd.DataFrame([row]), UPDATE_ORDER)
+    return status
 
 
 if __name__ == "__main__":

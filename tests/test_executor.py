@@ -18,6 +18,7 @@ from executor.executor import (
     has_open_position,
     is_expired,
     make_client_id,
+    record_result,
     require_demo,
     save_order,
 )
@@ -200,4 +201,21 @@ def test_check_order():
     mt5.order_check.return_value = None
     with pytest.raises(SystemExit):
         check_order(mt5, {})
+
+
+def test_record_result(monkeypatch):
+    saved = []
+    monkeypatch.setattr(executor, "load_to_db", lambda df, sql: saved.append((df, sql)))
+    open_time = pd.Timestamp("2026-12-13 14:00", tz="UTC")
+    signal = SimpleNamespace(symbol="BTCUSD", timeframe="H1", open_time=open_time)
+    done = SimpleNamespace(retcode=10009, price=100010.5, order=123)
+    no_money = SimpleNamespace(retcode=10019, price=0.0, order=0)
+
+    assert record_result(signal, done, open_time, 0.25) == "sent"
+    assert record_result(signal, no_money, open_time, 0.25) == "failed"
+
+    (sent, sql), (failed, _) = saved
+    assert set(re.findall(r":(\w+)", sql)) == set(sent.columns) == set(failed.columns)
+    assert (sent.loc[0, "fill_price"], sent.loc[0, "mt5_order"]) == (100010.5, 123)
+    assert failed.loc[0, "fill_price"] is None and failed.loc[0, "mt5_order"] is None
 
