@@ -87,6 +87,11 @@ Every task runs one module with the same command you can run by hand, so the log
 
 ```mermaid
 flowchart TD
+    R0[left in sending by a crash] --> RC{found in<br/>MT5 history?}
+    RC -->|yes| RS[sent]
+    RC -->|no| RO{orders row?}
+    RO -->|yes| RF[failed]
+    RO -->|no| P
     P[pending signal] --> E{older than<br/>15 minutes?}
     E -->|yes| X[expired]
     E -->|no| C[claim: status = sending]
@@ -108,6 +113,7 @@ flowchart TD
 | The order comment is `<symbol>-<timeframe>-<candle time>`, and MT5 is searched for it before sending | Prevents a second order even if the database lost the record |
 | The `orders` row is written before sending, with one order per signal enforced by `UNIQUE` | A crash still leaves a record |
 | If `order_send` gives no answer, the program stops and the signal stays `sending` | The order may have gone out, so it is not sent again |
+| On the next `--send` run, a signal left in `sending` is closed from what MT5 and the `orders` table show (see the top of the diagram) | A crash does not leave it stuck, and nothing that may have gone out is sent twice |
 | Lot size uses the live account balance, one position at a time | Same risk rules as the backtest |
 
 ```bash
@@ -490,13 +496,13 @@ Python, pandas, SQLAlchemy, PostgreSQL, Apache Airflow, Docker Compose, MetaTrad
 - [x] Sync deals back and report profit and loss (`v_trades`)
 - [x] Executor heartbeat, checked by the hourly quality step
 - [x] CI with GitHub Actions
-- [ ] Recovery of signals left in `sending`
+- [x] Recovery of signals left in `sending`
 
 ## Known limitations
 
 - Everything depends on one Windows machine. There is no alerting when a run fails.
 - The executor stops on an MT5 or database error and is not restarted automatically. A stopped executor only shows as a warning in `quality_checks`, up to an hour later.
-- A signal left in `sending` by a crash needs to be checked by hand.
+- Recovery of a signal left in `sending` looks back 7 days in the MT5 history and assumes only one executor is running. It has been tested with a fake MT5, not against the demo account.
 - The duplicate check looks back 7 days in MT5 history.
 - Deals are synced only while the executor runs, and only for the last 30 days.
 - `v_trades` assumes a position is closed by a single deal and a contract size of 1. It has no MAE or MFE, unlike the backtest.
