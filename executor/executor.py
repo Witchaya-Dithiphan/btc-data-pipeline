@@ -1,13 +1,16 @@
 """Turn pending signals into orders on an MT5 demo account.
 
-Run from the project root:  python -m executor.executor   (stop with Ctrl+C)
-Runs on Windows with the MT5 terminal open. Every 10 seconds it expires signals
-that are too old to trade and prints the order each fresh one would send.
-Dry run: it does not send orders yet.
+Run from the project root:
+    python -m executor.executor          dry run: print the orders, send nothing
+    python -m executor.executor --send   send the orders to the demo account
+Stop with Ctrl+C. Runs on Windows with the MT5 terminal open. Every 10 seconds it
+expires signals that are too old to trade and handles each fresh one.
 """
+import sys
+import time
+
 import pandas as pd
 from sqlalchemy import text
-import time
 
 import config
 from pipeline.db import get_engine, load_to_db
@@ -332,9 +335,12 @@ if __name__ == "__main__":
     # Imported here because the library only exists on Windows.
     import MetaTrader5 as mt5
 
+    # Sending has to be asked for, so a mistyped command stays a dry run.
+    send = "--send" in sys.argv
     # One engine for the whole run, not a new one on every round.
     engine = get_engine()
-    print("executor started (dry run)", flush=True)
+    mode = "SENDING orders to demo" if send else "dry run"
+    print(f"executor started ({mode})", flush=True)
 
     while True:
         # Checked every round: it gives a fresh balance, and stops if the
@@ -349,6 +355,10 @@ if __name__ == "__main__":
         if count:
             print(f"marked {count} as expired")
 
-        dry_run(mt5, df[~mask], account.balance)
+        if send:
+            for signal in df[~mask].itertuples():
+                send_signal(engine, mt5, signal, account.balance)
+        else:
+            dry_run(mt5, df[~mask], account.balance)
 
         time.sleep(10)
