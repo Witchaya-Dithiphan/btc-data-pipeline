@@ -1,4 +1,5 @@
 import re
+from collections import namedtuple
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
@@ -14,7 +15,9 @@ from executor.executor import (
     build_request,
     check_order,
     claim,
+    deals_to_df,
     dry_run,
+    get_bot_deals,
     has_open_position,
     is_expired,
     make_client_id,
@@ -279,4 +282,30 @@ def test_send_signal(monkeypatch, capsys, case, statuses, sends):
     assert mt5.order_send.call_count == sends
     # Every signal that is closed says so on screen.
     assert ("BTCUSD" in capsys.readouterr().out) == bool(statuses)
+
+
+Deal = namedtuple("Deal", "ticket order position_id magic time type entry reason")
+
+
+def test_get_bot_deals():
+    mine_in = Deal(1, 10, 10, MAGIC, 0, 0, 0, 3)
+    mine_closed_by_hand = Deal(2, 11, 10, 0, 0, 1, 1, 0)
+    someone_else = Deal(3, 12, 12, 0, 0, 0, 0, 0)
+    mt5 = MagicMock()
+    mt5.history_deals_get.return_value = (mine_in, mine_closed_by_hand, someone_else)
+    now = pd.Timestamp("2026-12-14", tz="UTC")
+
+    assert get_bot_deals(mt5, now) == [mine_in, mine_closed_by_hand]
+    mt5.history_deals_get.return_value = None
+    with pytest.raises(SystemExit):
+        get_bot_deals(mt5, now)
+
+
+def test_deals_to_df():
+    df = deals_to_df([Deal(1, 10, 10, MAGIC, 1797181432, 1, 1, 4)])
+
+    row = df.iloc[0]
+    assert (row["mt5_order"], row["type"], row["entry"], row["reason"]) == (10, "sell", "out", "sl")
+    assert row["time"] == pd.Timestamp("2026-12-13 17:03:52", tz="UTC")
+    assert deals_to_df([]).empty
 
