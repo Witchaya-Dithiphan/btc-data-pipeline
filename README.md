@@ -1,10 +1,16 @@
 # BTC Data Pipeline
 
 [![tests](https://github.com/Witchaya-Dithiphan/btc-data-pipeline/actions/workflows/test.yml/badge.svg?branch=main)](https://github.com/Witchaya-Dithiphan/btc-data-pipeline/actions/workflows/test.yml)
+![Python 3.11](https://img.shields.io/badge/Python-3.11-3776AB?logo=python&logoColor=white)
+![Apache Airflow 3.4.1](https://img.shields.io/badge/Airflow-3.4.1-017CEE?logo=apacheairflow&logoColor=white)
+![PostgreSQL 19](https://img.shields.io/badge/PostgreSQL-19-4169E1?logo=postgresql&logoColor=white)
+![Docker Compose](https://img.shields.io/badge/Docker-Compose-2496ED?logo=docker&logoColor=white)
 
 An hourly ETL pipeline for Bitcoin price data, with an executor that turns its signals into orders. Apache Airflow pulls BTCUSD 1-hour candles from MetaTrader 5, keeps the raw data, cleans it, checks its quality, computes features and produces trading signals in PostgreSQL. A separate process sends those signals as orders to a demo account, then copies what the broker actually did back into the database.
 
 > **Status: working end to end** on one Windows machine with a demo account, from the hourly data load to the trade results. See [Known limitations](#known-limitations) for what it does not do yet.
+
+[Highlights](#highlights) · [It running](#it-running) · [Architecture](#architecture) · [Order execution](#order-execution) · [Data model](#data-model) · [Querying the data](#querying-the-data) · [Design decisions](#design-decisions) · [Run it](#run-it) · [Known limitations](#known-limitations)
 
 ## Highlights
 
@@ -534,6 +540,16 @@ Python, pandas, SQLAlchemy, PostgreSQL, Apache Airflow, Docker Compose, MetaTrad
 - `mt5_service` has no authentication. It listens on localhost only.
 - Airflow runs in `standalone` mode with SQLite, which is meant for development.
 - Features are computed over the whole table on every run. This is fine at a few thousand rows, but would need to be incremental at a larger scale.
+
+## Next steps
+
+- A small data mart as a star schema: `dim_date`, `dim_hour` and `fact_candle`.
+- dbt for the transformations and data tests.
+- Copy the data mart to a cloud warehouse.
+
+## License
+
+[MIT](LICENSE)
 
 ## Disclaimer
 
