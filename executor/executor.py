@@ -40,6 +40,14 @@ CLAIM_SIGNAL = """
         AND status = 'pending'
 """
 
+# The order as requested, saved before it is sent. The broker's answer (fill price,
+# ticket, retcode) is not known yet, so those columns stay NULL.
+INSERT_ORDER = """
+    INSERT INTO orders (client_id, symbol, timeframe, open_time, side, lot, balance_at_send, req_price, sl, tp, spread_at_send, atr, sl_distance, status)
+    VALUES (:client_id, :symbol, :timeframe, :open_time, :side, :lot, :balance_at_send, :req_price, :sl, :tp, :spread_at_send, :atr, :sl_distance, 'sending')
+"""
+
+
 def is_expired(open_time, now):
     """True when the bar closed more than 15 minutes before `now`."""
     # open_time is when the hourly bar opened, so it closes one hour later.
@@ -135,11 +143,11 @@ def claim(engine, signal):
     return result.rowcount == 1
 
 
-def make_client_id(open_time):
-    """botf-<open_time as epoch seconds>"""
+def make_client_id(signal):
+    """<symbol>-<timeframe>-<open_time as epoch seconds>"""
     # Built from the signal alone, so the same bar always gets the same id, even
     # after a restart. It goes into the order comment in MT5.
-    return f"botf-{int(open_time.timestamp())}"
+    return f"{signal.symbol}-{signal.timeframe}-{int(signal.open_time.timestamp())}"
 
 
 def already_sent(mt5, client_id, now):
@@ -161,6 +169,28 @@ def already_sent(mt5, client_id, now):
             if item.comment == client_id:
                 return True
     return False
+
+
+def save_order(signal, order, balance, spread):
+    """Record the order in the database. Call this before sending it."""
+    # If the program dies while sending, this row shows that the order may have
+    # reached the broker. A second row for the same signal is rejected.
+    row = {
+        "client_id": make_client_id(signal),
+        "symbol": signal.symbol,
+        "timeframe": signal.timeframe,
+        "open_time": signal.open_time,
+        "side": order["side"],
+        "lot": order["lot"],
+        "balance_at_send": balance,
+        "req_price": order["price"],
+        "sl": order["sl"],
+        "tp": order["tp"],
+        "spread_at_send": spread,
+        "atr": signal.atr,
+        "sl_distance": signal.sl_distance,
+    }
+    load_to_db(pd.DataFrame([row]), INSERT_ORDER)
 
 
 if __name__ == "__main__":

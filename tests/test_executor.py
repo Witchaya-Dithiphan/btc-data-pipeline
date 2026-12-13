@@ -1,3 +1,4 @@
+import re
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
@@ -5,6 +6,7 @@ import pandas as pd
 import pytest
 
 import config
+import executor.executor as executor
 from executor.executor import (
     MAGIC,
     already_sent,
@@ -15,6 +17,7 @@ from executor.executor import (
     is_expired,
     make_client_id,
     require_demo,
+    save_order,
 )
 
 
@@ -127,7 +130,9 @@ def test_claim():
 
 
 def test_make_client_id():
-    assert make_client_id(pd.Timestamp("2026-12-13 14:00", tz="UTC")) == "botf-1797170400"
+    open_time = pd.Timestamp("2026-12-13 14:00", tz="UTC")
+    signal = SimpleNamespace(symbol="BTCUSD", timeframe="H1", open_time=open_time)
+    assert make_client_id(signal) == "BTCUSD-H1-1797170400"
 
 
 def fake_history(positions=(), orders=(), history=()):
@@ -150,3 +155,22 @@ def test_already_sent():
     for place in ["positions", "orders", "history"]:
         with pytest.raises(SystemExit):
             already_sent(fake_history(**{place: None}), "botf-1", now)
+
+
+def test_save_order(monkeypatch):
+    saved = []
+    monkeypatch.setattr(executor, "load_to_db", lambda df, sql: saved.append((df, sql)))
+    open_time = pd.Timestamp("2026-12-13 14:00", tz="UTC")
+    signal = SimpleNamespace(
+        symbol="BTCUSD", timeframe="H1", open_time=open_time, atr=300.0, sl_distance=500.0
+    )
+    order = {"side": "buy", "lot": 0.01, "price": 100010.0, "sl": 99510.0, "tp": 101110.0}
+
+    save_order(signal, order, 1000.0, 10.0)
+
+    df, sql = saved[0]
+    # Every placeholder in the query must be filled, and nothing extra sent.
+    assert set(df.columns) == set(re.findall(r":(\w+)", sql))
+    assert df.loc[0, "client_id"] == "BTCUSD-H1-1797170400"
+    assert df.loc[0, "req_price"] == 100010.0
+

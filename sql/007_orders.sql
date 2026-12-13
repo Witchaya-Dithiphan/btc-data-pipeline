@@ -4,7 +4,7 @@ CREATE TABLE orders (
     id SERIAL NOT NULL PRIMARY KEY,
 
     -- client_id is our own reference, sent to MT5 in the order comment so a
-    -- resend can be detected: botf-<open_time as epoch seconds>.
+    -- resend can be detected: <symbol>-<timeframe>-<open_time as epoch seconds>.
     client_id TEXT NOT NULL UNIQUE,
 
     -- The signal this order came from.
