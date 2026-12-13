@@ -412,4 +412,9 @@ if __name__ == "__main__":
         else:
             dry_run(mt5, df[~mask], account.balance)
 
+        # In both modes: it only reads MT5, and SL or TP can close a trade any time.
+        new_deals = sync_deals(mt5, pd.Timestamp.now(tz="UTC"))
+        if new_deals:
+            print(f"added {new_deals} deals to the database")
+
         time.sleep(10)
