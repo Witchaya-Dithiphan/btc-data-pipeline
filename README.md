@@ -10,6 +10,12 @@ An hourly ETL pipeline for Bitcoin price data, with an executor that turns its s
 
 > **Status: working end to end** on one Windows machine with a demo account, from the hourly data load to the trade results. See [Known limitations](#known-limitations) for what it does not do yet.
 
+| 5,000+ | 0 | 35 | 32 | 0.17 s |
+|:---:|:---:|:---:|:---:|:---:|
+| hourly candles since May 2026 | missing candles | quality runs since 12 December, none failed | automated tests | for the broker to fill a demo order (one test) |
+
+<sub>Measured on 13 December 2026.</sub>
+
 [Highlights](#highlights) · [It running](#it-running) · [Architecture](#architecture) · [Order execution](#order-execution) · [Data model](#data-model) · [Querying the data](#querying-the-data) · [Design decisions](#design-decisions) · [Run it](#run-it) · [Known limitations](#known-limitations)
 
 ## Highlights
