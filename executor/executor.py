@@ -291,15 +291,19 @@ def send_signal(engine, mt5, signal, balance):
     if not claim(engine, signal):
         return
 
+    # Every outcome is printed, so the person watching can tell what happened.
+    bar = f"{signal.symbol} {signal.open_time}"
     client_id = make_client_id(signal)
     now = pd.Timestamp.now(tz="UTC")
     if already_sent(mt5, client_id, now):
         set_status(signal, "sent")
+        print(f"{bar}: already sent, not sending again")
         return
 
     # One position at a time, as in the backtest.
     if has_open_position(mt5, signal.symbol):
         set_status(signal, "skipped")
+        print(f"{bar}: skip, a position is already open")
         return
 
     tick = mt5.symbol_info_tick(signal.symbol)
@@ -309,11 +313,13 @@ def send_signal(engine, mt5, signal, balance):
     order = build_order(signal.entry_signal, tick.bid, tick.ask, signal.sl_distance, balance)
     if order is None:
         set_status(signal, "skipped")
+        print(f"{bar}: skip, stop too wide for the risk limit")
         return
 
     request = build_request(mt5, signal.symbol, order, client_id)
     if not check_order(mt5, request):
         set_status(signal, "failed")
+        print(f"{bar}: failed, the order did not pass the check")
         return
 
     # Saved before sending, so a crash still leaves a record.
@@ -328,7 +334,9 @@ def send_signal(engine, mt5, signal, balance):
     if result is None:
         raise SystemExit(f"order_send failed: {mt5.last_error()}")
 
-    set_status(signal, record_result(signal, result, sent_at, latency))
+    status = record_result(signal, result, sent_at, latency)
+    set_status(signal, status)
+    print(f"{bar}: {status} (retcode {result.retcode}) {order}")
 
 
 if __name__ == "__main__":

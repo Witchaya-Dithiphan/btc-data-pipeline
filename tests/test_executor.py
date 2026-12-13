@@ -253,7 +253,7 @@ def test_set_status(monkeypatch):
         ({"send": 10019}, ["failed"], 1),
     ],
 )
-def test_send_signal(monkeypatch, case, statuses, sends):
+def test_send_signal(monkeypatch, capsys, case, statuses, sends):
     monkeypatch.setattr(config, "RISK_PERCENT", 0.03)
     monkeypatch.setattr(config, "CONTRACT_SIZE", 1.0)
     closed = []
@@ -277,4 +277,6 @@ def test_send_signal(monkeypatch, case, statuses, sends):
 
     assert closed == statuses
     assert mt5.order_send.call_count == sends
+    # Every signal that is closed says so on screen.
+    assert ("BTCUSD" in capsys.readouterr().out) == bool(statuses)
 
