@@ -1,4 +1,5 @@
 import re
+from collections import namedtuple
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
@@ -14,7 +15,9 @@ from executor.executor import (
     build_request,
     check_order,
     claim,
+    deals_to_df,
     dry_run,
+    get_bot_deals,
     has_open_position,
     is_expired,
     make_client_id,
@@ -23,6 +26,7 @@ from executor.executor import (
     save_order,
     send_signal,
     set_status,
+    sync_deals,
 )
 
 
@@ -279,4 +283,48 @@ def test_send_signal(monkeypatch, capsys, case, statuses, sends):
     assert mt5.order_send.call_count == sends
     # Every signal that is closed says so on screen.
     assert ("BTCUSD" in capsys.readouterr().out) == bool(statuses)
+
+
+Deal = namedtuple("Deal", "ticket order position_id magic time type entry reason")
+
+
+def test_get_bot_deals():
+    mine_in = Deal(1, 10, 10, MAGIC, 0, 0, 0, 3)
+    mine_closed_by_hand = Deal(2, 11, 10, 0, 0, 1, 1, 0)
+    someone_else = Deal(3, 12, 12, 0, 0, 0, 0, 0)
+    mt5 = MagicMock()
+    mt5.history_deals_get.return_value = (mine_in, mine_closed_by_hand, someone_else)
+    now = pd.Timestamp("2026-12-14", tz="UTC")
+
+    assert get_bot_deals(mt5, now) == [mine_in, mine_closed_by_hand]
+    mt5.history_deals_get.return_value = None
+    with pytest.raises(SystemExit):
+        get_bot_deals(mt5, now)
+
+
+def test_deals_to_df():
+    df = deals_to_df([Deal(1, 10, 10, MAGIC, 1797181432, 1, 1, 4)])
+
+    row = df.iloc[0]
+    assert (row["mt5_order"], row["type"], row["entry"], row["reason"]) == (10, "sell", "out", "sl")
+    assert row["time"] == pd.Timestamp("2026-12-13 17:03:52", tz="UTC")
+    assert deals_to_df([]).empty
+
+
+def test_sync_deals(monkeypatch):
+    saved = []
+    monkeypatch.setattr(executor, "load_to_db", lambda df, sql: saved.append((df, sql)) or len(df))
+    mt5 = MagicMock()
+    deal = MagicMock(magic=MAGIC, position_id=10)
+    deal._asdict.return_value = dict(
+        ticket=1, order=10, position_id=10, magic=MAGIC, time=0, type=0, entry=0, reason=3,
+        symbol="BTCUSD", price=1.0, volume=0.01, profit=0.0, commission=0.0, swap=0.0, comment="",
+    )
+    mt5.history_deals_get.return_value = (deal,)
+
+    assert sync_deals(mt5, pd.Timestamp("2026-12-14", tz="UTC")) == 1
+
+    df, sql = saved[0]
+    # Every placeholder in the query has a column to fill it.
+    assert set(re.findall(r":(\w+)", sql)) <= set(df.columns)
 

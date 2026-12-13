@@ -72,6 +72,15 @@ UPDATE_ORDER = """
         AND status = 'sending'
 """
 
+# Every round reads the same history again, so deals already saved are skipped
+# (ticket is the primary key).
+INSERT_DEALS = """
+    INSERT INTO deals (ticket, position_id, mt5_order, symbol, magic, time, type, entry, reason, price, volume, profit, commission, swap, comment)
+    VALUES (:ticket, :position_id, :mt5_order, :symbol, :magic, :time, :type, :entry, :reason, :price, :volume, :profit, :commission, :swap, :comment)
+    ON CONFLICT DO NOTHING
+"""
+
+
 def is_expired(open_time, now):
     """True when the bar closed more than 15 minutes before `now`."""
     # open_time is when the hourly bar opened, so it closes one hour later.
@@ -339,6 +348,40 @@ def send_signal(engine, mt5, signal, balance):
     print(f"{bar}: {status} (retcode {result.retcode}) {order}")
 
 
+def get_bot_deals(mt5, now):
+    """The last 30 days of deals that belong to the bot's positions."""
+    deals = mt5.history_deals_get(now - pd.Timedelta(days=30), now + pd.Timedelta(days=1))
+    if deals is None:
+        raise SystemExit(f"cannot read deals: {mt5.last_error()}")
+    # Only the entry carries the bot's MAGIC: closing by hand gives 0. So find the
+    # bot's positions first, then take every deal of those positions.
+    position_ids = {deal.position_id for deal in deals if deal.magic == MAGIC}
+    return [deal for deal in deals if deal.position_id in position_ids]
+
+
+def deals_to_df(deals):
+    """MT5 deals as a table with the column names and types of `deals`."""
+    # With no rows there are no columns either, so the steps below would fail.
+    if not deals:
+        return pd.DataFrame()
+    df = pd.DataFrame([deal._asdict() for deal in deals])
+    df = df.rename(columns={"order": "mt5_order"})
+    df["time"] = pd.to_datetime(df["time"], unit="s", utc=True)
+    # MT5 gives numbers for these (DEAL_TYPE_*, DEAL_ENTRY_*, DEAL_REASON_*).
+    df["type"] = df["type"].map({0: "buy", 1: "sell"})
+    df["entry"] = df["entry"].map({0: "in", 1: "out"})
+    df["reason"] = df["reason"].map(
+        {0: "client", 1: "mobile", 2: "web", 3: "expert", 4: "sl", 5: "tp", 6: "stop out"}
+    )
+    return df
+
+
+def sync_deals(mt5, now):
+    """Copy the bot's new deals into the database. Returns how many were added."""
+    deals = deals_to_df(get_bot_deals(mt5, now))
+    return load_to_db(deals, INSERT_DEALS)
+
+
 if __name__ == "__main__":
     # Imported here because the library only exists on Windows.
     import MetaTrader5 as mt5
@@ -368,5 +411,10 @@ if __name__ == "__main__":
                 send_signal(engine, mt5, signal, account.balance)
         else:
             dry_run(mt5, df[~mask], account.balance)
+
+        # In both modes: it only reads MT5, and SL or TP can close a trade any time.
+        new_deals = sync_deals(mt5, pd.Timestamp.now(tz="UTC"))
+        if new_deals:
+            print(f"added {new_deals} deals to the database")
 
         time.sleep(10)
