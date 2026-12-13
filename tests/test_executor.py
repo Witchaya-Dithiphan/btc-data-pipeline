@@ -21,6 +21,7 @@ from executor.executor import (
     record_result,
     require_demo,
     save_order,
+    set_status,
 )
 
 
@@ -218,4 +219,23 @@ def test_record_result(monkeypatch):
     assert set(re.findall(r":(\w+)", sql)) == set(sent.columns) == set(failed.columns)
     assert (sent.loc[0, "fill_price"], sent.loc[0, "mt5_order"]) == (100010.5, 123)
     assert failed.loc[0, "fill_price"] is None and failed.loc[0, "mt5_order"] is None
+
+
+def test_set_status(monkeypatch):
+    saved = []
+
+    def fake_load(df, sql):
+        saved.append((df, sql))
+        return 1
+
+    monkeypatch.setattr(executor, "load_to_db", fake_load)
+    open_time = pd.Timestamp("2026-12-13 14:00", tz="UTC")
+    signal = SimpleNamespace(symbol="BTCUSD", timeframe="H1", open_time=open_time)
+
+    assert set_status(signal, "skipped")
+
+    df, sql = saved[0]
+    assert sql is executor.FINISH_SIGNAL
+    assert set(re.findall(r":(\w+)", sql)) == set(df.columns)
+    assert df.loc[0, "status"] == "skipped"
 

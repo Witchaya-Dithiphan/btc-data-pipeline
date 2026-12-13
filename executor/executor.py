@@ -40,6 +40,16 @@ CLAIM_SIGNAL = """
         AND status = 'pending'
 """
 
+# The final state of a claimed signal: sent, skipped or failed.
+FINISH_SIGNAL = """
+    UPDATE signals
+    SET status = :status, updated_at = now()
+    WHERE symbol = :symbol
+        AND timeframe = :timeframe
+        AND open_time = :open_time
+        AND status = 'sending'
+"""
+
 # The order as requested, saved before it is sent. The broker's answer (fill price,
 # ticket, retcode) is not known yet, so those columns stay NULL.
 INSERT_ORDER = """
@@ -256,6 +266,18 @@ def record_result(signal, result, sent_at, latency):
     }
     load_to_db(pd.DataFrame([row]), UPDATE_ORDER)
     return status
+
+
+def set_status(signal, status):
+    """Close a claimed signal. False if it was not in 'sending' any more."""
+    row = {
+        "symbol": signal.symbol,
+        "timeframe": signal.timeframe,
+        "open_time": signal.open_time,
+        "status": status,
+    }
+    result = load_to_db(pd.DataFrame([row]), FINISH_SIGNAL)
+    return result == 1
 
 
 if __name__ == "__main__":
