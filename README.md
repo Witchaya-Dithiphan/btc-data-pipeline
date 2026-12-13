@@ -285,9 +285,13 @@ A signal that needs a trade moves from `pending` to `sent`, `skipped`, `failed` 
 
 ## Querying the data
 
-Four questions the database can answer, with the results as of 13 December 2026 (times in UTC).
+Four questions the database can answer, run with `psql` inside the database container on 13 December 2026 (times in UTC).
 
 ### Did every candle reach every layer?
+
+![Row counts and time range of each layer](docs/images/query-layers.png)
+
+<details><summary>SQL to copy</summary>
 
 ```sql
 SELECT 'raw_prices' AS layer, count(*) AS rows,
@@ -298,16 +302,15 @@ UNION ALL SELECT 'features', count(*), min(open_time), max(open_time) FROM featu
 UNION ALL SELECT 'signals',  count(*), min(open_time), max(open_time) FROM signals;
 ```
 
-| layer | rows | first_bar | last_bar |
-|---|---:|---|---|
-| raw_prices | 5,055 | 2026-05-17 04:00 | 2026-12-13 18:00 |
-| prices | 5,055 | 2026-05-17 04:00 | 2026-12-13 18:00 |
-| features | 5,055 | 2026-05-17 04:00 | 2026-12-13 18:00 |
-| signals | 4,856 | 2026-05-25 11:00 | 2026-12-13 18:00 |
+</details>
 
 `signals` has 199 rows fewer because EMA200 needs 200 candles before it has a value.
 
 ### Are any candles missing?
+
+![Query for missing candles returning no rows](docs/images/query-gaps.png)
+
+<details><summary>SQL to copy</summary>
 
 ```sql
 SELECT previous AS last_candle_before_gap, open_time AS next_candle, open_time - previous AS gap
@@ -320,9 +323,15 @@ WHERE open_time - previous > interval '1 hour'
 ORDER BY gap DESC;
 ```
 
+</details>
+
 No rows: there is no hole in the 5,055 hourly candles.
 
 ### How often does the strategy want to trade?
+
+![Buy and sell signals per month](docs/images/query-signals.png)
+
+<details><summary>SQL to copy</summary>
 
 ```sql
 SELECT date_trunc('month', open_time)::date AS month,
@@ -335,20 +344,15 @@ GROUP BY 1
 ORDER BY 1;
 ```
 
-| month | candles | buy | sell | signal_pct |
-|---|---:|---:|---:|---:|
-| 2026-05 (from the 25th) | 157 | 0 | 16 | 10.2 |
-| 2026-06 | 720 | 11 | 52 | 8.8 |
-| 2026-07 | 744 | 48 | 22 | 9.4 |
-| 2026-08 | 744 | 43 | 20 | 8.5 |
-| 2026-09 | 720 | 35 | 18 | 7.4 |
-| 2026-10 | 744 | 26 | 41 | 9.0 |
-| 2026-11 | 720 | 7 | 52 | 8.2 |
-| 2026-12 (to the 13th) | 307 | 2 | 23 | 8.1 |
+</details>
 
-These are candles that met the rules, not trades: the executor holds one position at a time.
+May starts on the 25th and December stops at the 13th. These are candles that met the rules, not trades: the executor holds one position at a time.
 
 ### Has the data been healthy?
+
+![Quality check runs and runs with problems](docs/images/query-quality.png)
+
+<details><summary>SQL to copy</summary>
 
 ```sql
 SELECT check_name, severity,
@@ -359,12 +363,7 @@ GROUP BY 1, 2
 ORDER BY 1;
 ```
 
-| check_name | severity | runs | runs_with_problems |
-|---|---|---:|---:|
-| high_below_low | fail | 43 | 0 |
-| missing_bars | warn | 43 | 4 |
-| price_not_positive | fail | 43 | 0 |
-| stale_data | fail | 43 | 3 |
+</details>
 
 ## Design decisions
 
