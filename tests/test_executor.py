@@ -26,6 +26,7 @@ from executor.executor import (
     save_order,
     send_signal,
     set_status,
+    sync_deals,
 )
 
 
@@ -308,4 +309,22 @@ def test_deals_to_df():
     assert (row["mt5_order"], row["type"], row["entry"], row["reason"]) == (10, "sell", "out", "sl")
     assert row["time"] == pd.Timestamp("2026-12-13 17:03:52", tz="UTC")
     assert deals_to_df([]).empty
+
+
+def test_sync_deals(monkeypatch):
+    saved = []
+    monkeypatch.setattr(executor, "load_to_db", lambda df, sql: saved.append((df, sql)) or len(df))
+    mt5 = MagicMock()
+    deal = MagicMock(magic=MAGIC, position_id=10)
+    deal._asdict.return_value = dict(
+        ticket=1, order=10, position_id=10, magic=MAGIC, time=0, type=0, entry=0, reason=3,
+        symbol="BTCUSD", price=1.0, volume=0.01, profit=0.0, commission=0.0, swap=0.0, comment="",
+    )
+    mt5.history_deals_get.return_value = (deal,)
+
+    assert sync_deals(mt5, pd.Timestamp("2026-12-14", tz="UTC")) == 1
+
+    df, sql = saved[0]
+    # Every placeholder in the query has a column to fill it.
+    assert set(re.findall(r":(\w+)", sql)) <= set(df.columns)
 

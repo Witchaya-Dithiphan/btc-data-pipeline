@@ -72,6 +72,15 @@ UPDATE_ORDER = """
         AND status = 'sending'
 """
 
+# Every round reads the same history again, so deals already saved are skipped
+# (ticket is the primary key).
+INSERT_DEALS = """
+    INSERT INTO deals (ticket, position_id, mt5_order, symbol, magic, time, type, entry, reason, price, volume, profit, commission, swap, comment)
+    VALUES (:ticket, :position_id, :mt5_order, :symbol, :magic, :time, :type, :entry, :reason, :price, :volume, :profit, :commission, :swap, :comment)
+    ON CONFLICT DO NOTHING
+"""
+
+
 def is_expired(open_time, now):
     """True when the bar closed more than 15 minutes before `now`."""
     # open_time is when the hourly bar opened, so it closes one hour later.
@@ -365,6 +374,12 @@ def deals_to_df(deals):
         {0: "client", 1: "mobile", 2: "web", 3: "expert", 4: "sl", 5: "tp", 6: "stop out"}
     )
     return df
+
+
+def sync_deals(mt5, now):
+    """Copy the bot's new deals into the database. Returns how many were added."""
+    deals = deals_to_df(get_bot_deals(mt5, now))
+    return load_to_db(deals, INSERT_DEALS)
 
 
 if __name__ == "__main__":
