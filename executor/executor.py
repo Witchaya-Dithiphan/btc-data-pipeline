@@ -193,6 +193,40 @@ def save_order(signal, order, balance, spread):
     load_to_db(pd.DataFrame([row]), INSERT_ORDER)
 
 
+def build_request(mt5, symbol, order, client_id):
+    """The order as the dict that MT5's order_check and order_send expect."""
+    return {
+        "action": mt5.TRADE_ACTION_DEAL,  # trade now, not a pending order
+        "symbol": symbol,
+        "volume": order["lot"],
+        "type": mt5.ORDER_TYPE_BUY if order["side"] == "buy" else mt5.ORDER_TYPE_SELL,
+        # shortcut: 2 decimals fits BTCUSD; read symbol_info().digits for another symbol.
+        "price": round(order["price"], 2),
+        "sl": round(order["sl"], 2),
+        "tp": round(order["tp"], 2),
+        # How far the price may move before the broker refuses, in points (0.01).
+        "deviation": 1000,
+        "magic": MAGIC,
+        # already_sent looks for the order by this text.
+        "comment": client_id,
+        "type_time": mt5.ORDER_TIME_GTC,
+        # The whole lot or nothing, so the filled size is always the recorded one.
+        "type_filling": mt5.ORDER_FILLING_FOK,
+    }
+
+
+def check_order(mt5, request):
+    """True when the broker would accept the request. Sends nothing."""
+    result = mt5.order_check(request)
+    if result is None:
+        raise SystemExit(f"order_check failed: {mt5.last_error()}")
+    # order_check reports success as 0 (order_send uses 10009 instead).
+    if result.retcode != 0:
+        print(f"order rejected: {result.retcode} {result.comment}")
+        return False
+    return True
+
+
 if __name__ == "__main__":
     import time
 

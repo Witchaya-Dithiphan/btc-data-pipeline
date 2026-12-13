@@ -11,6 +11,8 @@ from executor.executor import (
     MAGIC,
     already_sent,
     build_order,
+    build_request,
+    check_order,
     claim,
     dry_run,
     has_open_position,
@@ -173,4 +175,29 @@ def test_save_order(monkeypatch):
     assert set(df.columns) == set(re.findall(r":(\w+)", sql))
     assert df.loc[0, "client_id"] == "BTCUSD-H1-1797170400"
     assert df.loc[0, "req_price"] == 100010.0
+
+
+def test_build_request():
+    mt5 = MagicMock()
+    order = {"side": "buy", "lot": 0.01, "price": 100010.004, "sl": 99510.456, "tp": 101110.0}
+
+    request = build_request(mt5, "BTCUSD", order, "BTCUSD-H1-1")
+
+    assert request["type"] == mt5.ORDER_TYPE_BUY
+    assert (request["price"], request["sl"], request["tp"]) == (100010.0, 99510.46, 101110.0)
+    assert (request["volume"], request["magic"], request["comment"]) == (0.01, MAGIC, "BTCUSD-H1-1")
+    sell = build_request(mt5, "BTCUSD", {**order, "side": "sell"}, "x")
+    assert sell["type"] == mt5.ORDER_TYPE_SELL
+
+
+def test_check_order():
+    mt5 = MagicMock()
+
+    mt5.order_check.return_value = SimpleNamespace(retcode=0, comment="Done")
+    assert check_order(mt5, {})
+    mt5.order_check.return_value = SimpleNamespace(retcode=10019, comment="No money")
+    assert not check_order(mt5, {})
+    mt5.order_check.return_value = None
+    with pytest.raises(SystemExit):
+        check_order(mt5, {})
 
