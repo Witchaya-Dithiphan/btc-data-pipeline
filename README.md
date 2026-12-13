@@ -1,8 +1,8 @@
 # BTC Data Pipeline
 
-An hourly ETL pipeline for Bitcoin price data, with an executor that turns its signals into orders. Apache Airflow pulls BTCUSD 1-hour candles from MetaTrader 5, keeps the raw data, cleans it, checks its quality, computes features and produces trading signals in PostgreSQL. A separate process sends those signals as orders to a demo account and records what happened.
+An hourly ETL pipeline for Bitcoin price data, with an executor that turns its signals into orders. Apache Airflow pulls BTCUSD 1-hour candles from MetaTrader 5, keeps the raw data, cleans it, checks its quality, computes features and produces trading signals in PostgreSQL. A separate process sends those signals as orders to a demo account, then copies what the broker actually did back into the database.
 
-> **Status: in progress.** The pipeline runs on a schedule and the executor places real orders on a demo account. Syncing trade results back (profit and loss) is not built yet. See [Progress](#progress).
+> **Status: in progress.** The pipeline runs on a schedule and the executor places real orders on a demo account. Trade results are synced back and joined to their orders for profit and loss. See [Progress](#progress).
 
 ## Architecture
 
@@ -18,13 +18,10 @@ flowchart LR
     S -->|pending| EX[executor<br/>Windows]
     EX -->|orders| MT5
     EX --> O[(orders)]
-    MT5 -.->|sync results| D[(deals)]
-
-    classDef planned stroke-dasharray: 5 5
-    class D planned
+    MT5 -->|sync results| D[(deals)]
+    O --> V[v_trades view]
+    D --> V
 ```
-
-Dashed parts are planned.
 
 The MetaTrader 5 Python library only works on Windows, while Airflow runs in a Linux container. A small HTTP service on the Windows host reads the candles and hands them to the pipeline. It cannot place orders. The executor runs directly on Windows and talks to MetaTrader 5 and the database itself.
 
@@ -110,6 +107,14 @@ A test signal was set by hand on the latest candle, because real signals are not
 | Algo Trading off | `failed`, retcode 10027 stored on the order |
 | Algo Trading on | Order filled with stop-loss and take-profit, retcode 10009, 0.17 s to answer, 5.24 USD from the requested price |
 | Same candle again, after the position was closed and the database row deleted | No second order: found in the MT5 history |
+
+### Trade results
+
+On every round, in both modes, the executor reads the last 30 days of MT5 deals and saves the new ones. `deals.ticket` is the primary key, so reading the same history again adds nothing.
+
+Only the entry deal carries the bot's magic number: a position closed by hand has `0`. The bot's positions are found first, then every deal of those positions is taken.
+
+`deals` is the raw record of what the broker did. The `v_trades` view joins each order to its entry and exit deals, one row per closed trade, with columns named like the backtest results (`pnl`, `r_multiple`, `balance`), so the two can be compared. A trade with no order row, such as one made by hand, is not counted.
 
 ## Data model
 
@@ -202,7 +207,16 @@ erDiagram
         bigint ticket PK
         bigint position_id
         bigint mt5_order
+        bigint magic
+        timestamptz time "UTC"
+        text type "buy or sell"
+        text entry "in or out"
+        text reason "sl, tp, client, expert"
+        numeric price
+        numeric volume
         numeric profit
+        numeric commission
+        numeric swap
     }
 
     quality_checks {
@@ -216,7 +230,7 @@ erDiagram
     }
 ```
 
-A signal that needs a trade moves from `pending` to `sent`, `skipped`, `failed` or `expired`. `deals` and `executor_heartbeat` have tables but nothing writes to them yet. A `schema_migrations` table records which files in `sql/` have already been applied.
+A signal that needs a trade moves from `pending` to `sent`, `skipped`, `failed` or `expired`. `v_trades` is a view over `orders` and `deals`. `executor_heartbeat` has a table but nothing writes to it yet. A `schema_migrations` table records which files in `sql/` have already been applied.
 
 ## Design decisions
 
@@ -336,7 +350,7 @@ Python, pandas, SQLAlchemy, PostgreSQL, Apache Airflow, Docker Compose, MetaTrad
 - [x] Features and signals
 - [x] Airflow orchestration
 - [x] Order execution on the demo account
-- [ ] Sync deals back and report profit and loss
+- [x] Sync deals back and report profit and loss (`v_trades`)
 - [ ] Executor heartbeat and recovery of signals left in `sending`
 - [ ] CI (tests run locally today)
 
@@ -346,6 +360,8 @@ Python, pandas, SQLAlchemy, PostgreSQL, Apache Airflow, Docker Compose, MetaTrad
 - The executor stops on an MT5 or database error and is not restarted automatically. Nothing reports that it has stopped.
 - A signal left in `sending` by a crash needs to be checked by hand.
 - The duplicate check looks back 7 days in MT5 history.
+- Deals are synced only while the executor runs, and only for the last 30 days.
+- `v_trades` assumes a position is closed by a single deal and a contract size of 1. It has no MAE or MFE, unlike the backtest.
 - Stop-loss and take-profit are set from the requested price, so slippage changes the real risk slightly.
 - The executor assumes a symbol with 2 decimals and the contract size in `config.py`.
 - Extract asks for the latest candles, not the ones for its run's time window, so an old run cannot be replayed. Gaps are filled with `backfill`.
