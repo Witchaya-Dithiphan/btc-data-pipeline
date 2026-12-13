@@ -14,6 +14,7 @@ SEVERITY = {
     "price_not_positive": "fail",
     "missing_bars": "warn",
     "stale_data": "fail",
+    "executor_stale": "warn",  # the data is fine even when nobody is trading
 }
 
 INSERT_CHECK = """
@@ -51,8 +52,19 @@ def run_checks(df):
     return results
 
 
+def check_heartbeat(beats):
+    """1 if the executor has not reported in the last 5 minutes, else 0."""
+    # An empty table means it has never run.
+    if beats.empty:
+        return 1
+    age = pd.Timestamp.now(tz="UTC") - beats["beat_at"].iloc[0]
+    return int(age > pd.Timedelta(minutes=5))
+
+
 if __name__ == "__main__":
     results = run_checks(read_prices())
+    beats = pd.read_sql("SELECT * FROM executor_heartbeat", get_engine())
+    results['executor_stale'] = check_heartbeat(beats)
 
     rows = []
     failed = False
