@@ -7,6 +7,7 @@ Dry run: it does not send orders yet.
 """
 import pandas as pd
 from sqlalchemy import text
+import time
 
 import config
 from pipeline.db import get_engine, load_to_db
@@ -280,9 +281,54 @@ def set_status(signal, status):
     return result == 1
 
 
-if __name__ == "__main__":
-    import time
+def send_signal(engine, mt5, signal, balance):
+    """Send the order for one pending signal and record what happened."""
+    # Claim first. Without the claim the signal is not ours, so leave it alone.
+    # Every return after this point must close it with set_status.
+    if not claim(engine, signal):
+        return
 
+    client_id = make_client_id(signal)
+    now = pd.Timestamp.now(tz="UTC")
+    if already_sent(mt5, client_id, now):
+        set_status(signal, "sent")
+        return
+
+    # One position at a time, as in the backtest.
+    if has_open_position(mt5, signal.symbol):
+        set_status(signal, "skipped")
+        return
+
+    tick = mt5.symbol_info_tick(signal.symbol)
+    if tick is None:
+        raise SystemExit(f"cannot read the price: {mt5.last_error()}")
+
+    order = build_order(signal.entry_signal, tick.bid, tick.ask, signal.sl_distance, balance)
+    if order is None:
+        set_status(signal, "skipped")
+        return
+
+    request = build_request(mt5, signal.symbol, order, client_id)
+    if not check_order(mt5, request):
+        set_status(signal, "failed")
+        return
+
+    # Saved before sending, so a crash still leaves a record.
+    save_order(signal, order, balance, tick.ask - tick.bid)
+
+    sent_at = pd.Timestamp.now(tz="UTC")
+    start = time.monotonic()  # not affected if the PC clock is adjusted
+    result = mt5.order_send(request)
+    latency = time.monotonic() - start
+    # No answer: the order may or may not have gone out. The signal stays
+    # 'sending' so that it is not sent a second time.
+    if result is None:
+        raise SystemExit(f"order_send failed: {mt5.last_error()}")
+
+    set_status(signal, record_result(signal, result, sent_at, latency))
+
+
+if __name__ == "__main__":
     # Imported here because the library only exists on Windows.
     import MetaTrader5 as mt5
 

@@ -21,6 +21,7 @@ from executor.executor import (
     record_result,
     require_demo,
     save_order,
+    send_signal,
     set_status,
 )
 
@@ -238,4 +239,42 @@ def test_set_status(monkeypatch):
     assert sql is executor.FINISH_SIGNAL
     assert set(re.findall(r":(\w+)", sql)) == set(df.columns)
     assert df.loc[0, "status"] == "skipped"
+
+
+@pytest.mark.parametrize(
+    "case, statuses, sends",
+    [
+        ({}, ["sent"], 1),
+        ({"claimed": False}, [], 0),
+        ({"already": True}, ["sent"], 0),
+        ({"position": True}, ["skipped"], 0),
+        ({"sl": 100000.0}, ["skipped"], 0),
+        ({"check": 10019}, ["failed"], 0),
+        ({"send": 10019}, ["failed"], 1),
+    ],
+)
+def test_send_signal(monkeypatch, case, statuses, sends):
+    monkeypatch.setattr(config, "RISK_PERCENT", 0.03)
+    monkeypatch.setattr(config, "CONTRACT_SIZE", 1.0)
+    closed = []
+    monkeypatch.setattr(executor, "claim", lambda engine, s: case.get("claimed", True))
+    monkeypatch.setattr(executor, "already_sent", lambda *a: case.get("already", False))
+    monkeypatch.setattr(executor, "has_open_position", lambda *a: case.get("position", False))
+    monkeypatch.setattr(executor, "set_status", lambda s, status: closed.append(status))
+    monkeypatch.setattr(executor, "load_to_db", lambda df, sql: 1)
+    mt5 = MagicMock()
+    mt5.symbol_info_tick.return_value = SimpleNamespace(bid=100000.0, ask=100010.0)
+    mt5.order_check.return_value = SimpleNamespace(retcode=case.get("check", 0), comment="")
+    mt5.order_send.return_value = SimpleNamespace(
+        retcode=case.get("send", 10009), price=100010.0, order=55
+    )
+    signal = SimpleNamespace(
+        symbol="BTCUSD", timeframe="H1", open_time=pd.Timestamp("2026-12-13 14:00", tz="UTC"),
+        entry_signal=1, sl_distance=case.get("sl", 500.0), atr=300.0,
+    )
+
+    send_signal(MagicMock(), mt5, signal, 1000.0)
+
+    assert closed == statuses
+    assert mt5.order_send.call_count == sends
 
