@@ -1,8 +1,27 @@
 # BTC Data Pipeline
 
+[![tests](https://github.com/Witchaya-Dithiphan/btc-data-pipeline/actions/workflows/test.yml/badge.svg?branch=main)](https://github.com/Witchaya-Dithiphan/btc-data-pipeline/actions/workflows/test.yml)
+
 An hourly ETL pipeline for Bitcoin price data, with an executor that turns its signals into orders. Apache Airflow pulls BTCUSD 1-hour candles from MetaTrader 5, keeps the raw data, cleans it, checks its quality, computes features and produces trading signals in PostgreSQL. A separate process sends those signals as orders to a demo account, then copies what the broker actually did back into the database.
 
-> **Status: in progress.** The pipeline runs on a schedule and the executor places real orders on a demo account. Trade results are synced back and joined to their orders for profit and loss. See [Progress](#progress).
+> **Status: working end to end** on one Windows machine with a demo account, from the hourly data load to the trade results. See [Progress](#progress) for what is left.
+
+## Highlights
+
+- **Reruns are safe.** Every data load is idempotent, so a retry or a backfill never creates duplicate rows.
+- **Raw data is kept untouched**, so prices and features can be rebuilt without asking the broker again.
+- **Bad data stops the pipeline.** A failed quality check means no features and no signals for that run.
+- **No duplicate orders.** Each signal is claimed, recorded before sending and searched for in the broker's history first. Tested on the demo account: running the same signal again sent nothing, even after its database row had been deleted.
+
+## It running
+
+The hourly DAG in Airflow, with no failed runs over the 24 hours shown:
+
+![Airflow overview of btc_data_pipeline: every task green, 0 failed runs](docs/images/airflow.png)
+
+A trade sent by the executor, in the history of the demo account. The comment is the id of the signal and the magic number marks it as the bot's. The signal was set by hand for this test, and the position was closed by hand.
+
+![MT5 history row: BUY 0.01 BTCUSD with stop-loss, take-profit and comment BTCUSD-H1-1797177600](docs/images/mt5-history.png)
 
 ## Architecture
 
