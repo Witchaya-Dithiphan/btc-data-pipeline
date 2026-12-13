@@ -1,0 +1,22 @@
+name: tests
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  pytest:
+    # Windows, because the MetaTrader5 library only installs there.
+    runs-on: windows-latest
+    env:
+      # pipeline/extract_mt5.py reads this on import. Tests use no database or terminal.
+      MT5_SYMBOL: BTCUSD
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: requirement.txt
+      - run: pip install -r requirement.txt
+      - run: python -m pytest

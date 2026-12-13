@@ -230,7 +230,7 @@ erDiagram
     }
 ```
 
-A signal that needs a trade moves from `pending` to `sent`, `skipped`, `failed` or `expired`. `v_trades` is a view over `orders` and `deals`. `executor_heartbeat` has a table but nothing writes to it yet. A `schema_migrations` table records which files in `sql/` have already been applied.
+A signal that needs a trade moves from `pending` to `sent`, `skipped`, `failed` or `expired`. `v_trades` is a view over `orders` and `deals`. `executor_heartbeat` holds one row, the time the executor last finished a round. A `schema_migrations` table records which files in `sql/` have already been applied.
 
 ## Design decisions
 
@@ -273,6 +273,7 @@ A signal that needs a trade moves from `pending` to `sent`, `skipped`, `failed` 
 | `price_not_positive` | fail | Zero or negative prices |
 | `stale_data` | fail | The newest candle opened more than 2 hours ago |
 | `missing_bars` | warn | Hours with no candle (counts candles, not gaps) |
+| `executor_stale` | warn | The executor has not finished a round for 5 minutes. A warning only, so the data pipeline keeps running when nobody is trading |
 
 Every run is saved to `quality_checks`. If a `fail` check finds a problem, the task fails and `features` and `signals` do not run.
 
@@ -321,7 +322,7 @@ Then start the executor (see [Order execution](#order-execution)).
 
 For the schedule to keep running, the MetaTrader terminal, `mt5_service` and Docker must stay open, the machine must not sleep, and its clock must be correct.
 
-Run the tests with `python -m pytest`.
+Run the tests with `python -m pytest`. GitHub Actions runs them on every push and pull request, on Windows because the MetaTrader5 library installs only there. The tests need no database and no terminal.
 
 ## Project structure
 
@@ -351,13 +352,14 @@ Python, pandas, SQLAlchemy, PostgreSQL, Apache Airflow, Docker Compose, MetaTrad
 - [x] Airflow orchestration
 - [x] Order execution on the demo account
 - [x] Sync deals back and report profit and loss (`v_trades`)
-- [ ] Executor heartbeat and recovery of signals left in `sending`
-- [ ] CI (tests run locally today)
+- [x] Executor heartbeat, checked by the hourly quality step
+- [x] CI with GitHub Actions
+- [ ] Recovery of signals left in `sending`
 
 ## Known limitations
 
 - Everything depends on one Windows machine. There is no alerting when a run fails.
-- The executor stops on an MT5 or database error and is not restarted automatically. Nothing reports that it has stopped.
+- The executor stops on an MT5 or database error and is not restarted automatically. A stopped executor only shows as a warning in `quality_checks`, up to an hour later.
 - A signal left in `sending` by a crash needs to be checked by hand.
 - The duplicate check looks back 7 days in MT5 history.
 - Deals are synced only while the executor runs, and only for the last 30 days.
