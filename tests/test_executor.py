@@ -11,6 +11,7 @@ import executor.executor as executor
 from executor.executor import (
     MAGIC,
     already_sent,
+    beat,
     build_order,
     build_request,
     check_order,
@@ -327,4 +328,13 @@ def test_sync_deals(monkeypatch):
     df, sql = saved[0]
     # Every placeholder in the query has a column to fill it.
     assert set(re.findall(r":(\w+)", sql)) <= set(df.columns)
+
+
+def test_beat():
+    engine = MagicMock()
+
+    beat(engine)
+
+    conn = engine.begin.return_value.__enter__.return_value
+    assert str(conn.execute.call_args.args[0]) == executor.BEAT
 
