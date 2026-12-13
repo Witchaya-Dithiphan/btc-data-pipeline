@@ -1,8 +1,27 @@
 # BTC Data Pipeline
 
+[![tests](https://github.com/Witchaya-Dithiphan/btc-data-pipeline/actions/workflows/test.yml/badge.svg?branch=main)](https://github.com/Witchaya-Dithiphan/btc-data-pipeline/actions/workflows/test.yml)
+
 An hourly ETL pipeline for Bitcoin price data, with an executor that turns its signals into orders. Apache Airflow pulls BTCUSD 1-hour candles from MetaTrader 5, keeps the raw data, cleans it, checks its quality, computes features and produces trading signals in PostgreSQL. A separate process sends those signals as orders to a demo account, then copies what the broker actually did back into the database.
 
-> **Status: in progress.** The pipeline runs on a schedule and the executor places real orders on a demo account. Trade results are synced back and joined to their orders for profit and loss. See [Progress](#progress).
+> **Status: working end to end** on one Windows machine with a demo account, from the hourly data load to the trade results. See [Progress](#progress) for what is left.
+
+## Highlights
+
+- **Reruns are safe.** Every data load is idempotent, so a retry or a backfill never creates duplicate rows.
+- **Raw data is kept untouched**, so prices and features can be rebuilt without asking the broker again.
+- **Bad data stops the pipeline.** A failed quality check means no features and no signals for that run.
+- **No duplicate orders.** Each signal is claimed, recorded before sending and searched for in the broker's history first. Tested on the demo account: running the same signal again sent nothing, even after its database row had been deleted.
+
+## It running
+
+The hourly DAG in Airflow, with no failed runs over the 24 hours shown:
+
+![Airflow overview of btc_data_pipeline: every task green, 0 failed runs](docs/images/airflow.png)
+
+A trade sent by the executor, in the history of the demo account. The comment is the id of the signal and the magic number marks it as the bot's. The signal was set by hand for this test, and the position was closed by hand.
+
+![MT5 history row: BUY 0.01 BTCUSD with stop-loss, take-profit and comment BTCUSD-H1-1797177600](docs/images/mt5-history.png)
 
 ## Architecture
 
@@ -125,6 +144,8 @@ erDiagram
     prices ||..o| signals : "same candle (no FK)"
     signals ||--o| orders : "FK + UNIQUE, one order per signal"
     orders ||..o{ deals : "mt5_order (no FK)"
+    orders ||..o| v_trades : "view"
+    deals ||..o{ v_trades : "view"
 
     raw_prices {
         text symbol PK
@@ -207,6 +228,7 @@ erDiagram
         bigint ticket PK
         bigint position_id
         bigint mt5_order
+        text symbol
         bigint magic
         timestamptz time "UTC"
         text type "buy or sell"
@@ -217,6 +239,35 @@ erDiagram
         numeric profit
         numeric commission
         numeric swap
+        text comment "signal id on the entry deal"
+    }
+
+    v_trades {
+        timestamptz entry_time "view: one closed trade"
+        numeric entry_price
+        text type
+        numeric lot_size
+        numeric sl_price
+        numeric tp_price
+        double sl_distance
+        double atr
+        numeric spread
+        timestamptz exit_time
+        numeric exit_price
+        text result
+        numeric pnl
+        double r_multiple
+        numeric balance
+    }
+
+    executor_heartbeat {
+        int id PK "always 1"
+        timestamptz beat_at
+    }
+
+    schema_migrations {
+        text filename PK
+        timestamptz applied_at
     }
 
     quality_checks {
@@ -230,7 +281,92 @@ erDiagram
     }
 ```
 
-A signal that needs a trade moves from `pending` to `sent`, `skipped`, `failed` or `expired`. `v_trades` is a view over `orders` and `deals`. `executor_heartbeat` has a table but nothing writes to it yet. A `schema_migrations` table records which files in `sql/` have already been applied.
+A signal that needs a trade moves from `pending` to `sent`, `skipped`, `failed` or `expired`. `v_trades` is a view over `orders` and `deals`. `executor_heartbeat` holds one row, the time the executor last finished a round. A `schema_migrations` table records which files in `sql/` have already been applied.
+
+## Querying the data
+
+Four questions the database can answer, run with `psql` inside the database container on 13 December 2026 (times in UTC).
+
+### Did every candle reach every layer?
+
+![Row counts and time range of each layer](docs/images/query-layers.png)
+
+<details><summary>SQL to copy</summary>
+
+```sql
+SELECT 'raw_prices' AS layer, count(*) AS rows,
+       to_timestamp(min(time)) AS first_bar, to_timestamp(max(time)) AS last_bar
+FROM raw_prices
+UNION ALL SELECT 'prices',   count(*), min(open_time), max(open_time) FROM prices
+UNION ALL SELECT 'features', count(*), min(open_time), max(open_time) FROM features
+UNION ALL SELECT 'signals',  count(*), min(open_time), max(open_time) FROM signals;
+```
+
+</details>
+
+`signals` has 199 rows fewer because EMA200 needs 200 candles before it has a value.
+
+### Are any candles missing?
+
+![Query for missing candles returning no rows](docs/images/query-gaps.png)
+
+<details><summary>SQL to copy</summary>
+
+```sql
+SELECT previous AS last_candle_before_gap, open_time AS next_candle, open_time - previous AS gap
+FROM (
+    SELECT open_time,
+           lag(open_time) OVER (PARTITION BY symbol, timeframe ORDER BY open_time) AS previous
+    FROM prices
+) t
+WHERE open_time - previous > interval '1 hour'
+ORDER BY gap DESC;
+```
+
+</details>
+
+No rows: there is no hole in the 5,055 hourly candles.
+
+### How often does the strategy want to trade?
+
+![Buy and sell signals per month](docs/images/query-signals.png)
+
+<details><summary>SQL to copy</summary>
+
+```sql
+SELECT date_trunc('month', open_time)::date AS month,
+       count(*) AS candles,
+       count(*) FILTER (WHERE entry_signal = 1)  AS buy,
+       count(*) FILTER (WHERE entry_signal = -1) AS sell,
+       round(100.0 * count(*) FILTER (WHERE entry_signal <> 0) / count(*), 1) AS signal_pct
+FROM signals
+GROUP BY 1
+ORDER BY 1;
+```
+
+</details>
+
+May starts on the 25th and December stops at the 13th. These are candles that met the rules, not trades: the executor holds one position at a time.
+
+### Has the data been healthy?
+
+![Quality check runs and runs with problems](docs/images/query-quality.png)
+
+<details><summary>SQL to copy</summary>
+
+```sql
+SELECT check_name, severity,
+       count(*) AS runs,
+       count(*) FILTER (WHERE n_rows > 0) AS runs_with_problems
+FROM quality_checks
+WHERE checked_at >= '2026-12-12'
+GROUP BY 1, 2
+ORDER BY 1;
+```
+
+</details>
+
+Counted from 12 December. Earlier runs were made while the checks were still being written; they stay in the table, including the ones that found 9 missing candles.
 
 ## Design decisions
 
@@ -273,6 +409,7 @@ A signal that needs a trade moves from `pending` to `sent`, `skipped`, `failed` 
 | `price_not_positive` | fail | Zero or negative prices |
 | `stale_data` | fail | The newest candle opened more than 2 hours ago |
 | `missing_bars` | warn | Hours with no candle (counts candles, not gaps) |
+| `executor_stale` | warn | The executor has not finished a round for 5 minutes. A warning only, so the data pipeline keeps running when nobody is trading |
 
 Every run is saved to `quality_checks`. If a `fail` check finds a problem, the task fails and `features` and `signals` do not run.
 
@@ -321,7 +458,7 @@ Then start the executor (see [Order execution](#order-execution)).
 
 For the schedule to keep running, the MetaTrader terminal, `mt5_service` and Docker must stay open, the machine must not sleep, and its clock must be correct.
 
-Run the tests with `python -m pytest`.
+Run the tests with `python -m pytest`. GitHub Actions runs them on every push and pull request, on Windows because the MetaTrader5 library installs only there. The tests need no database and no terminal.
 
 ## Project structure
 
@@ -351,13 +488,14 @@ Python, pandas, SQLAlchemy, PostgreSQL, Apache Airflow, Docker Compose, MetaTrad
 - [x] Airflow orchestration
 - [x] Order execution on the demo account
 - [x] Sync deals back and report profit and loss (`v_trades`)
-- [ ] Executor heartbeat and recovery of signals left in `sending`
-- [ ] CI (tests run locally today)
+- [x] Executor heartbeat, checked by the hourly quality step
+- [x] CI with GitHub Actions
+- [ ] Recovery of signals left in `sending`
 
 ## Known limitations
 
 - Everything depends on one Windows machine. There is no alerting when a run fails.
-- The executor stops on an MT5 or database error and is not restarted automatically. Nothing reports that it has stopped.
+- The executor stops on an MT5 or database error and is not restarted automatically. A stopped executor only shows as a warning in `quality_checks`, up to an hour later.
 - A signal left in `sending` by a crash needs to be checked by hand.
 - The duplicate check looks back 7 days in MT5 history.
 - Deals are synced only while the executor runs, and only for the last 30 days.

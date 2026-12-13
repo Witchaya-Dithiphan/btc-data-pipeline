@@ -80,6 +80,13 @@ INSERT_DEALS = """
     ON CONFLICT DO NOTHING
 """
 
+# One row that is overwritten every round, to show the executor is still running.
+BEAT = """
+    INSERT INTO executor_heartbeat (id, beat_at)
+    VALUES (1, now())
+    ON CONFLICT (id) DO UPDATE SET beat_at = now()
+"""
+
 
 def is_expired(open_time, now):
     """True when the bar closed more than 15 minutes before `now`."""
@@ -382,6 +389,12 @@ def sync_deals(mt5, now):
     return load_to_db(deals, INSERT_DEALS)
 
 
+def beat(engine):
+    """Record that the executor is alive."""
+    with engine.begin() as conn:
+        conn.execute(text(BEAT))
+
+
 if __name__ == "__main__":
     # Imported here because the library only exists on Windows.
     import MetaTrader5 as mt5
@@ -417,4 +430,6 @@ if __name__ == "__main__":
         if new_deals:
             print(f"added {new_deals} deals to the database")
 
+        # Last, so it only moves when the whole round finished.
+        beat(engine)
         time.sleep(10)

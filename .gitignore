@@ -12,6 +12,8 @@ data/
 results/
 *.csv
 *.png
+# except the screenshots shown in the README
+!docs/images/*.png
 tempCodeRunnerFile.py
 # --------------------------------------------------
 # Python Cache & System Files (ไฟล์ระบบ Python)
