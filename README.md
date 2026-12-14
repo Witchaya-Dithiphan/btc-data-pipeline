@@ -351,6 +351,8 @@ The copy can be up to one run (an hour) behind PostgreSQL: an order or a deal cr
 erDiagram
     dim_date ||--o{ fact_candle : date_key
     dim_hour ||--o{ fact_candle : hour_key
+    dim_date ||--o{ fact_signal_outcome : date_key
+    dim_hour ||--o{ fact_signal_outcome : hour_key
 
     dim_date {
         date date_key "UTC day"
@@ -371,6 +373,18 @@ erDiagram
         float ema200
         int entry_signal "1 buy, -1 sell, 0 none, NULL warm-up"
     }
+    fact_signal_outcome {
+        string symbol
+        string timeframe
+        timestamp open_time
+        date date_key
+        int hour_key
+        int direction "1 buy, -1 sell"
+        numeric signal_close
+        numeric move_1h
+        numeric move_4h
+        numeric move_24h
+    }
     dim_hour {
         int hour_key "0 to 23, UTC"
         int hour_thai
@@ -378,7 +392,7 @@ erDiagram
     }
 ```
 
-One row of `fact_candle` is one candle of one symbol and timeframe. It also carries `spread_usd`.
+One row of `fact_candle` is one candle of one symbol and timeframe. It also carries `spread_usd`. One row of `fact_signal_outcome` is one buy or sell signal. Both facts share the two dimensions.
 
 | Choice | Why |
 |---|---|
@@ -386,6 +400,8 @@ One row of `fact_candle` is one candle of one symbol and timeframe. It also carr
 | Indicators are columns of the fact, not dimensions | They are measurements to average, not labels to group by |
 | Views instead of tables | The data is small, a view is always as fresh as `staging`, and nothing has to be refreshed |
 | Session hours are a simple fixed split in UTC | Asia 0-7, London 8-12, New York 13-20, Other 21-23. Daylight saving is ignored |
+| `fact_signal_outcome` is a second fact, not more columns on `fact_candle` | Its grain is a signal, not a candle |
+| `LEAD` runs over every candle and the signals are filtered afterwards | `LEAD` counts rows. Filtering first would give the price at the next signal, not the price an hour later |
 
 The SQL is in [`sql/bigquery/`](sql/bigquery/). One question it answers:
 
@@ -410,9 +426,29 @@ ORDER BY avg_range_usd DESC;
 
 <sub>Candles from May to 14 December 2026. This counts how often the rules were met, not whether trading them would make money.</sub>
 
+And what the price did in the 24 hours after a signal:
+
+```sql
+SELECT IF(direction = 1, 'buy', 'sell') AS side,
+       COUNT(move_24h) AS signals,
+       ROUND(AVG(move_24h)) AS avg_move_usd,
+       ROUND(APPROX_QUANTILES(move_24h, 2)[OFFSET(1)]) AS median_move_usd,
+       ROUND(100 * COUNTIF(move_24h > 0) / COUNT(move_24h), 1) AS right_way_pct
+FROM mart.fact_signal_outcome
+GROUP BY side
+ORDER BY side;
+```
+
+| side | signals | avg_move_usd | median_move_usd | right_way_pct |
+|---|---|---|---|---|
+| buy | 172 | 39 | -50 | 49.4 |
+| sell | 244 | 350 | -77 | 46.7 |
+
+<sub>Signals from May to 14 December 2026. A positive move means the price went the signalled way. The averages are positive while the medians are negative and less than half went the right way, so a few large moves carry the average. This is not profit: there is no spread, stop-loss or take-profit, and signals close together share most of the same 24 hours.</sub>
+
 #### Checking the mart
 
-A wrong view does not raise an error, it just returns wrong numbers. After every load, `check_mart` counts four kinds of problem, and all of them must be 0:
+A wrong view does not raise an error, it just returns wrong numbers. After every load, `check_mart` counts six kinds of problem, and all of them must be 0:
 
 | Check | Catches |
 |---|---|
@@ -420,6 +456,8 @@ A wrong view does not raise an error, it just returns wrong numbers. After every
 | `duplicate_rows`: rows minus distinct `symbol`, `timeframe`, `open_time` | The grain is broken |
 | `missing_dates`: fact rows with no row in `dim_date` | A dimension that lost rows |
 | `missing_hours`: fact rows with no row in `dim_hour` | The same, for hours |
+| `outcome_row_difference`: rows in `fact_signal_outcome` minus buy and sell rows in `staging.signals` | Signals lost or multiplied |
+| `outcome_duplicate_rows`: rows minus distinct `symbol`, `timeframe`, `open_time` | The grain of the second fact is broken |
 
 It runs after the load, so it raises an alarm and does not block: by the time it fails, the data is already in BigQuery. To see that it can fail, the row count of `staging` was faked as 1 in a test run, and it exited with an error naming `row_difference`.
 
@@ -644,6 +682,7 @@ Python, pandas, SQLAlchemy, PostgreSQL, Apache Airflow, BigQuery, Docker Compose
 - [x] Hourly load into BigQuery
 - [x] Star schema data mart in BigQuery
 - [x] Automatic checks on the data mart after each load
+- [x] Price move after each signal in the data mart
 
 ## Known limitations
 
@@ -668,7 +707,6 @@ Python, pandas, SQLAlchemy, PostgreSQL, Apache Airflow, BigQuery, Docker Compose
 ## Next steps
 
 - Unit tests for the load and the mart check, with a fake BigQuery.
-- A table of how price moved after each signal.
 - dbt for the transformations and data tests.
 
 ## License
