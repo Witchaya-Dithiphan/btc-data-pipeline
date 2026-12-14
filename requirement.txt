@@ -7,3 +7,5 @@ python-dotenv
 pytest
 psycopg[binary]
 sqlalchemy
+google-cloud-bigquery
+pyarrow
