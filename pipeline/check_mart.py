@@ -37,6 +37,12 @@ SELECT
      FROM mart.fact_signal_outcome) AS outcome_duplicate_rows
 """
 
+
+def failed_checks(row):
+    """Return the names of the checks that found a problem."""
+    return [name for name, value in row.items() if value != 0]
+
+
 if __name__ == "__main__":
     load_dotenv()  # sets GOOGLE_APPLICATION_CREDENTIALS before the client is created
     client = bigquery.Client()
@@ -45,6 +51,6 @@ if __name__ == "__main__":
     row = dict(next(iter(client.query(CHECKS).result())))
     print(row)
 
-    failed = [name for name, value in row.items() if value != 0]
+    failed = failed_checks(row)
     if failed:
         raise SystemExit(f"mart check failed: {failed}")
