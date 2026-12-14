@@ -47,6 +47,8 @@ services:
       PYTHONPATH: /opt/project
       # BigQuery key: this is the path inside the container, see volumes
       GOOGLE_APPLICATION_CREDENTIALS: /opt/gcp/key.json
+      # optional: Discord webhook for failed tasks; empty means no alerts
+      ALERT_WEBHOOK_URL: ${ALERT_WEBHOOK_URL:-}
     ports:
       - "127.0.0.1:${AIRFLOW_PORT:?set it in .env}:8080"
     volumes:
