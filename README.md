@@ -7,7 +7,7 @@
 ![Docker Compose](https://img.shields.io/badge/Docker-Compose-2496ED?logo=docker&logoColor=white)
 ![BigQuery](https://img.shields.io/badge/BigQuery-sandbox-669DF6?logo=googlebigquery&logoColor=white)
 
-An hourly ETL pipeline for Bitcoin price data, with an executor that turns its signals into orders. Apache Airflow pulls BTCUSD 1-hour candles from MetaTrader 5, keeps the raw data, cleans it, checks its quality, computes features and produces trading signals in PostgreSQL. A separate process sends those signals as orders to a demo account, then copies what the broker actually did back into the database. At the end of every hourly run the tables are copied to BigQuery, where a star schema data mart sits on top of them.
+An hourly ETL pipeline for Bitcoin price data, with an executor that turns its signals into orders. Apache Airflow pulls BTCUSD 1-hour candles from MetaTrader 5, keeps the raw data, cleans it, checks its quality, computes features and produces trading signals in PostgreSQL. A separate process sends those signals as orders to a demo account, then copies what the broker actually did back into the database. At the end of every hourly run the tables are copied to BigQuery, where a star schema data mart sits on top of them and is checked after each load.
 
 > **Status: working end to end** on one Windows machine with a demo account, from the hourly data load to the trade results. See [Known limitations](#known-limitations) for what it does not do yet.
 
@@ -66,6 +66,7 @@ flowchart LR
     D --> V
     S -->|then load every table| BQ[(BigQuery<br/>staging)]
     BQ --> M[mart views<br/>star schema]
+    M --> CM{mart<br/>checks}
 ```
 
 Where each part runs:
@@ -94,7 +95,7 @@ The MetaTrader 5 Python library only works on Windows, while Airflow runs in a L
 `btc_data_pipeline` runs at minute 1 of every hour:
 
 ```
-extract -> clean -> quality -> features -> signals -> load_to_bigquery
+extract -> clean -> quality -> features -> signals -> load_to_bigquery -> check_mart
 ```
 
 | Task | Script | Reads | Writes | What it does |
@@ -105,6 +106,7 @@ extract -> clean -> quality -> features -> signals -> load_to_bigquery
 | features | `pipeline/features.py` | `prices` | `features` | Computes EMA200, Bollinger Bands, average volume and ATR |
 | signals | `pipeline/signals.py` | `features`, `prices` | `signals` | Decides buy, sell or nothing for each candle |
 | load_to_bigquery | `pipeline/load_to_bigquery.py` | seven tables | BigQuery `staging` | Replaces each table in the warehouse with the current rows |
+| check_mart | `pipeline/check_mart.py` | `staging`, `mart` | nothing | Fails the run if the mart no longer matches `staging` |
 
 Every task runs one module with the same command you can run by hand, so the logic is not tied to Airflow. `pipeline/backfill.py` is run manually to load history or to fill a gap after the machine was off.
 
@@ -113,7 +115,7 @@ Every task runs one module with the same command you can run by hand, so the log
 | `catchup` | `False` | Extract only fetches the latest candles, so rerunning missed hours would recover nothing |
 | `max_active_runs` | 1 | Two runs never work on the same tables at once |
 | `retries` | 4, 30 seconds apart | Gives a late candle or a busy terminal another chance. Anything slower is picked up by the next hourly run |
-| `retries` on `quality` | 0 | Checking the same bad data again gives the same result |
+| `retries` on `quality` and `check_mart` | 0 | Checking the same bad data again gives the same result |
 | `execution_timeout` | 1 minute | A hung request must not block the following hours |
 
 ## Order execution
@@ -337,7 +339,7 @@ The dataset `staging` receives `raw_prices`, `prices`, `features`, `signals`, `o
 | Choice | Why |
 |---|---|
 | Full refresh: every run replaces each table (`WRITE_TRUNCATE`) | Rerunning never duplicates rows. The tables are a few thousand rows, and the sandbox has no `MERGE`. BigQuery does not enforce primary keys, so loading by appending had doubled the rows in a test |
-| The load is the last task of the DAG | If BigQuery is unreachable, signals are still produced, and the next run reloads everything |
+| The load runs after `signals` | If BigQuery is unreachable, signals are still produced, and the next run reloads everything |
 | Column types are set for columns that are still always empty | BigQuery guessed `INTEGER` for two text columns of `quality_checks` |
 | The service account can only edit data and run jobs; its key is kept outside the repository and mounted read-only | A leaked key or container gives limited access |
 
@@ -407,6 +409,19 @@ ORDER BY avg_range_usd DESC;
 | Asia | 1,692 | 84 | 5.0 | 397 |
 
 <sub>Candles from May to 14 December 2026. This counts how often the rules were met, not whether trading them would make money.</sub>
+
+#### Checking the mart
+
+A wrong view does not raise an error, it just returns wrong numbers. After every load, `check_mart` counts four kinds of problem, and all of them must be 0:
+
+| Check | Catches |
+|---|---|
+| `row_difference`: rows in `fact_candle` minus rows in `staging.prices` | Candles lost or multiplied by a join |
+| `duplicate_rows`: rows minus distinct `symbol`, `timeframe`, `open_time` | The grain is broken |
+| `missing_dates`: fact rows with no row in `dim_date` | A dimension that lost rows |
+| `missing_hours`: fact rows with no row in `dim_hour` | The same, for hours |
+
+It runs after the load, so it raises an alarm and does not block: by the time it fails, the data is already in BigQuery. To see that it can fail, the row count of `staging` was faked as 1 in a test run, and it exited with an error naming `row_difference`.
 
 ## Querying the data
 
@@ -628,6 +643,7 @@ Python, pandas, SQLAlchemy, PostgreSQL, Apache Airflow, BigQuery, Docker Compose
 - [x] Recovery of signals left in `sending`
 - [x] Hourly load into BigQuery
 - [x] Star schema data mart in BigQuery
+- [x] Automatic checks on the data mart after each load
 
 ## Known limitations
 
@@ -645,13 +661,13 @@ Python, pandas, SQLAlchemy, PostgreSQL, Apache Airflow, BigQuery, Docker Compose
 - `mt5_service` has no authentication. It listens on localhost only.
 - Airflow runs in `standalone` mode with SQLite, which is meant for development.
 - The BigQuery sandbox deletes tables and views after 60 days. The load recreates the `staging` tables on its next run; the `mart` views have to be created again by hand.
-- The mart views are not tested automatically, and the load does not create them.
+- The load does not create the mart views. `check_mart` fails if one it reads is missing, but has no unit test of its own, and it does not check the values in the columns.
 - Every run reloads every table in full. Larger data would need an incremental load.
 - Features are computed over the whole table on every run. This is fine at a few thousand rows, but would need to be incremental at a larger scale.
 
 ## Next steps
 
-- Automatic checks on the mart after each load: row count against `prices`, one row per candle, every row finds its dimensions.
+- Unit tests for the load and the mart check, with a fake BigQuery.
 - A table of how price moved after each signal.
 - dbt for the transformations and data tests.
 
