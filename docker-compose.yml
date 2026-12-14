@@ -45,6 +45,8 @@ services:
       MT5_SERVICE_URL: http://host.docker.internal:${MT5_SERVICE_PORT:?set it in .env}
       # lets `import pipeline`, `import src` and `import config` work
       PYTHONPATH: /opt/project
+      # BigQuery key: this is the path inside the container, see volumes
+      GOOGLE_APPLICATION_CREDENTIALS: /opt/gcp/key.json
     ports:
       - "127.0.0.1:${AIRFLOW_PORT:?set it in .env}:8080"
     volumes:
@@ -54,6 +56,8 @@ services:
       - ./pipeline:/opt/project/pipeline:ro
       - ./src:/opt/project/src:ro
       - ./config.py:/opt/project/config.py:ro
+      # service account key; .env holds its path on the host, outside the repo
+      - ${GOOGLE_APPLICATION_CREDENTIALS:?set it in .env}:/opt/gcp/key.json:ro
 
 volumes:
   data-db:

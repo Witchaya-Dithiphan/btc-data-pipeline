@@ -5,12 +5,19 @@
 ![Apache Airflow 3.4.1](https://img.shields.io/badge/Airflow-3.4.1-017CEE?logo=apacheairflow&logoColor=white)
 ![PostgreSQL 19](https://img.shields.io/badge/PostgreSQL-19-4169E1?logo=postgresql&logoColor=white)
 ![Docker Compose](https://img.shields.io/badge/Docker-Compose-2496ED?logo=docker&logoColor=white)
+![BigQuery](https://img.shields.io/badge/BigQuery-sandbox-669DF6?logo=googlebigquery&logoColor=white)
 
-An hourly ETL pipeline for Bitcoin price data, with an executor that turns its signals into orders. Apache Airflow pulls BTCUSD 1-hour candles from MetaTrader 5, keeps the raw data, cleans it, checks its quality, computes features and produces trading signals in PostgreSQL. A separate process sends those signals as orders to a demo account, then copies what the broker actually did back into the database.
+An hourly ETL pipeline for Bitcoin price data, with an executor that turns its signals into orders. Apache Airflow pulls BTCUSD 1-hour candles from MetaTrader 5, keeps the raw data, cleans it, checks its quality, computes features and produces trading signals in PostgreSQL. A separate process sends those signals as orders to a demo account, then copies what the broker actually did back into the database. At the end of every hourly run the tables are copied to BigQuery for analysis.
 
 > **Status: working end to end** on one Windows machine with a demo account, from the hourly data load to the trade results. See [Known limitations](#known-limitations) for what it does not do yet.
 
-[Highlights](#highlights) · [It running](#it-running) · [Architecture](#architecture) · [Order execution](#order-execution) · [Data model](#data-model) · [Querying the data](#querying-the-data) · [Design decisions](#design-decisions) · [Run it](#run-it) · [Known limitations](#known-limitations)
+| 5,000+ | 0 | 35 | 32 | 0.17 s |
+|:---:|:---:|:---:|:---:|:---:|
+| hourly candles since May 2026 | missing candles | quality runs since 12 December, none failed | automated tests | for the broker to fill a demo order (one test) |
+
+<sub>Measured on 13 December 2026.</sub>
+
+[Highlights](#highlights) · [It running](#it-running) · [Architecture](#architecture) · [Order execution](#order-execution) · [Data model](#data-model) · [BigQuery](#bigquery-warehouse) · [Querying the data](#querying-the-data) · [Design decisions](#design-decisions) · [Run it](#run-it) · [Known limitations](#known-limitations)
 
 ## Highlights
 
@@ -57,6 +64,7 @@ flowchart LR
     HB -.->|is it alive?| Q
     O --> V[v_trades view]
     D --> V
+    S -->|then load every table| BQ[(BigQuery<br/>staging)]
 ```
 
 Where each part runs:
@@ -74,6 +82,7 @@ flowchart LR
     SVC --> MT5
     EX <--> MT5
     AF -->|host.docker.internal| SVC
+    AF -->|HTTPS, service account| BQ[(BigQuery)]
     EX <-->|localhost| DB
 ```
 
@@ -84,7 +93,7 @@ The MetaTrader 5 Python library only works on Windows, while Airflow runs in a L
 `btc_data_pipeline` runs at minute 1 of every hour:
 
 ```
-extract -> clean -> quality -> features -> signals
+extract -> clean -> quality -> features -> signals -> load_to_bigquery
 ```
 
 | Task | Script | Reads | Writes | What it does |
@@ -94,6 +103,7 @@ extract -> clean -> quality -> features -> signals
 | quality | `pipeline/quality.py` | `prices`, `executor_heartbeat` | `quality_checks` | Validates the data and stops the run if it cannot be trusted. Also warns if the executor has gone quiet |
 | features | `pipeline/features.py` | `prices` | `features` | Computes EMA200, Bollinger Bands, average volume and ATR |
 | signals | `pipeline/signals.py` | `features`, `prices` | `signals` | Decides buy, sell or nothing for each candle |
+| load_to_bigquery | `pipeline/load_to_bigquery.py` | seven tables | BigQuery `staging` | Replaces each table in the warehouse with the current rows |
 
 Every task runs one module with the same command you can run by hand, so the logic is not tied to Airflow. `pipeline/backfill.py` is run manually to load history or to fill a gap after the machine was off.
 
@@ -313,6 +323,25 @@ erDiagram
 
 A signal that needs a trade starts as `pending`. It becomes `expired` if it gets too old, or `sending` while the executor works on it, and then `sent`, `skipped` or `failed`. An order closed by crash recovery has no `retcode` or `latency_sec`, because the broker's answer was lost. `v_trades` is a view over `orders` and `deals`. `executor_heartbeat` holds one row, the time the executor last finished a round. A `schema_migrations` table records which files in `sql/` have already been applied.
 
+## BigQuery warehouse
+
+PostgreSQL stays the database the system runs on. BigQuery holds a copy for analysis, so heavy queries never touch the tables the pipeline and the executor use.
+
+```
+PostgreSQL  --load_to_bigquery-->  staging (copy of 7 tables)  -->  mart (not built yet)
+```
+
+The dataset `staging` receives `raw_prices`, `prices`, `features`, `signals`, `orders`, `deals` and `quality_checks`. `schema_migrations` and `executor_heartbeat` only matter to the running system and are not copied. The dataset `mart` is empty for now; it is meant for the star schema.
+
+| Choice | Why |
+|---|---|
+| Full refresh: every run replaces each table (`WRITE_TRUNCATE`) | Rerunning never duplicates rows. The tables are a few thousand rows, and the sandbox has no `MERGE`. BigQuery does not enforce primary keys, so loading by appending had doubled the rows in a test |
+| The load is the last task of the DAG | If BigQuery is unreachable, signals are still produced, and the next run reloads everything |
+| Column types are set for columns that are still always empty | BigQuery guessed `INTEGER` for two text columns of `quality_checks` |
+| The service account can only edit data and run jobs; its key is kept outside the repository and mounted read-only | A leaked key or container gives limited access |
+
+The copy can be up to one run (an hour) behind PostgreSQL: an order or a deal created after the load appears at the next one. Tables are read one after another, so two of them can disagree until then.
+
 ## Querying the data
 
 Four questions the database can answer, run with `psql` inside the database container on 13 December 2026 (times in UTC).
@@ -459,7 +488,13 @@ Selling is the mirror image. The stop-loss is 1.8 × ATR and the take-profit is 
 
 ## Run it
 
-Requires Windows with Docker Desktop, Python, and a MetaTrader 5 terminal logged in to a demo account.
+Requires Windows with Docker Desktop, Python, a MetaTrader 5 terminal logged in to a demo account, and a Google Cloud project for BigQuery (the free sandbox is enough).
+
+For BigQuery, first:
+
+1. Create the datasets `staging` and `mart` in the same region.
+2. Create a service account with the roles **BigQuery Data Editor** and **BigQuery Job User**, and download a JSON key to a folder outside the repository.
+3. Set `GOOGLE_APPLICATION_CREDENTIALS` in `.env` to the path of that key. Docker Compose does not start without it.
 
 ```bash
 python -m venv .venv
@@ -507,7 +542,7 @@ notebooks/   backtest analysis
 
 ## Tech stack
 
-Python, pandas, SQLAlchemy, PostgreSQL, Apache Airflow, Docker Compose, MetaTrader 5, pytest, GitHub Actions.
+Python, pandas, SQLAlchemy, PostgreSQL, Apache Airflow, BigQuery, Docker Compose, MetaTrader 5, pytest, GitHub Actions.
 
 ## Progress
 
@@ -523,6 +558,8 @@ Python, pandas, SQLAlchemy, PostgreSQL, Apache Airflow, Docker Compose, MetaTrad
 - [x] Executor heartbeat, checked by the hourly quality step
 - [x] CI with GitHub Actions
 - [x] Recovery of signals left in `sending`
+- [x] Hourly load into BigQuery
+- [ ] Star schema data mart in BigQuery
 
 ## Known limitations
 
@@ -539,13 +576,14 @@ Python, pandas, SQLAlchemy, PostgreSQL, Apache Airflow, Docker Compose, MetaTrad
 - The quality checks pass on an empty `prices` table.
 - `mt5_service` has no authentication. It listens on localhost only.
 - Airflow runs in `standalone` mode with SQLite, which is meant for development.
+- The BigQuery sandbox deletes tables and views after 60 days. The load recreates the `staging` tables on its next run.
+- Every run reloads every table in full. Larger data would need an incremental load.
 - Features are computed over the whole table on every run. This is fine at a few thousand rows, but would need to be incremental at a larger scale.
 
 ## Next steps
 
-- A small data mart as a star schema: `dim_date`, `dim_hour` and `fact_candle`.
+- A data mart in BigQuery as a star schema: `dim_date`, `dim_hour` and `fact_candle`.
 - dbt for the transformations and data tests.
-- Copy the data mart to a cloud warehouse.
 
 ## License
 
