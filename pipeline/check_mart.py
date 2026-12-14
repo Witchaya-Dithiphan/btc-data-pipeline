@@ -34,7 +34,20 @@ SELECT
     - (SELECT COUNT(*) FROM staging.signals WHERE entry_signal != 0) AS outcome_row_difference,
 
   (SELECT COUNT(*) - COUNT(DISTINCT CONCAT(symbol, timeframe, CAST(open_time AS STRING)))
-     FROM mart.fact_signal_outcome) AS outcome_duplicate_rows
+     FROM mart.fact_signal_outcome) AS outcome_duplicate_rows,
+
+  -- the quality fact keeps every check; its days can lack candles, so dim_date
+  -- (built from prices) is checked for them too
+  (SELECT COUNT(*) FROM mart.fact_quality_check)
+    - (SELECT COUNT(*) FROM staging.quality_checks) AS quality_row_difference,
+
+  (SELECT COUNT(*) - COUNT(DISTINCT quality_check_id)
+     FROM mart.fact_quality_check) AS quality_duplicate_rows,
+
+  (SELECT COUNT(*)
+     FROM mart.fact_quality_check AS q
+     LEFT JOIN mart.dim_date AS d USING (date_key)
+    WHERE d.date_key IS NULL) AS quality_missing_dates
 """
 
 
