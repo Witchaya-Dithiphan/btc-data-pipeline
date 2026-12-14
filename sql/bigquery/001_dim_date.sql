@@ -7,5 +7,8 @@ SELECT DISTINCT
     DATE(open_time)                              AS date_key,
     EXTRACT(YEAR FROM DATE(open_time))           AS year,
     EXTRACT(MONTH FROM DATE(open_time))          AS month,
-    FORMAT_DATE('%A', DATE(open_time))           AS day_name
+    FORMAT_DATE('%A', DATE(open_time))           AS day_name,
+    -- 1 = Sunday ... 7 = Saturday; sort by this, not by day_name
+    EXTRACT(DAYOFWEEK FROM DATE(open_time))      AS day_of_week,
+    EXTRACT(DAYOFWEEK FROM DATE(open_time)) IN (1, 7) AS is_weekend
 FROM staging.prices;
