@@ -79,7 +79,7 @@ Built in Data Studio on the `mart` views, captured on 15 December 2026. The repo
 
 ![Airflow overview of btc_data_pipeline: every task green, 0 failed runs](docs/images/airflow.png)
 
-<sub>24 hours without a failed run, captured before `check_mart` was added.</sub>
+<sub>24 hours without a failed task or run. `load_to_bigquery` and `check_mart` appear only in the later runs because they were added during that time.</sub>
 
 Each task runs one module in `pipeline/` that can also be run by hand. A task that has used up its retries sends a Discord message.
 
