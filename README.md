@@ -378,6 +378,7 @@ erDiagram
         float candle_range
         float atr
         float ema200
+        int volatility_level "1 low to 3 high"
         int breakout_signal "1, -1, 0"
         int trend_signal "1, -1, 0"
         int volume_signal "1 or 0"
@@ -419,6 +420,7 @@ One row of `fact_candle` is one candle of one symbol and timeframe. It also carr
 | `fact_candle` starts from `prices` and uses `LEFT JOIN` | The first 199 candles have no signal while EMA200 warms up. An inner join would drop them |
 | Indicators are columns of the fact, not dimensions | They are measurements to average, not labels to group by |
 | The three conditions behind `entry_signal` are kept next to it | It shows which one holds an entry back. On 14 December 2026, of 5,080 candles, 642 had a breakout, 1,722 had above-average volume and 419 were entries |
+| `volatility_level` splits candles into thirds by ATR; candles without ATR stay NULL | A label to group by. Sorting NULLs in with the rest would have counted them as calm. It is relative to the whole history, so it uses later candles: fine for analysis, not for a trading rule. On 14 December 2026 the share of entry signals was 8.6%, 7.5% and 8.6% from low to high, so no clear relation was found |
 | Views instead of tables | The data is small, a view is always as fresh as `staging`, and nothing has to be refreshed |
 | Session hours are a simple fixed split in UTC | Asia 0-7, London 8-12, New York 13-20, Other 21-23. Daylight saving is ignored |
 | `fact_signal_outcome` is a second fact, not more columns on `fact_candle` | Its grain is a signal, not a candle |
