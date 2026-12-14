@@ -11,11 +11,11 @@ An hourly ETL pipeline for Bitcoin price data, with an executor that turns its s
 
 > **Status: working end to end** on one Windows machine with a demo account, from the hourly data load to the trade results. See [Known limitations](#known-limitations) for what it does not do yet.
 
-| 5,000+ | 0 | 35 | 32 | 0.17 s |
+| 5,000+ | 0 | 35 | 37 | 0.17 s |
 |:---:|:---:|:---:|:---:|:---:|
 | hourly candles since May 2026 | missing candles | quality runs since 12 December, none failed | automated tests | for the broker to fill a demo order (one test) |
 
-<sub>Measured on 13 December 2026.</sub>
+<sub>Measured on 13 December 2026; automated tests counted on 15 December.</sub>
 
 [Highlights](#highlights) · [It running](#it-running) · [Architecture](#architecture) · [Order execution](#order-execution) · [Data model](#data-model) · [BigQuery](#bigquery-warehouse) · [Querying the data](#querying-the-data) · [Design decisions](#design-decisions) · [Run it](#run-it) · [Known limitations](#known-limitations)
 
@@ -649,7 +649,7 @@ Then start the executor (see [Order execution](#order-execution)).
 
 For the schedule to keep running, the MetaTrader terminal, `mt5_service` and Docker must stay open, the machine must not sleep, and its clock must be correct.
 
-Run the tests with `python -m pytest`. GitHub Actions runs them on every push and pull request, on Windows because the MetaTrader5 library installs only there. The tests need no database and no terminal.
+Run the tests with `python -m pytest`. GitHub Actions runs them on every push and pull request, on Windows because the MetaTrader5 library installs only there. The tests need no database, terminal or Google account: MetaTrader 5, the database reads, BigQuery and the webhook are replaced by fakes. The load test checks that every table is replaced rather than appended, which once doubled the rows.
 
 ## Project structure
 
@@ -661,7 +661,7 @@ sql/         Postgres tables, applied in order; bigquery/ holds the mart views
 scripts/     migrations, backtest data download and backtest runners
 src/         trading strategy, risk sizing and backtest engine
 docker/      database initialisation and the Airflow image
-tests/       unit tests, using a fake MT5
+tests/       unit tests, using fakes instead of the outside services
 notebooks/   backtest analysis
 .github/     runs the tests on every push
 ```
@@ -707,13 +707,14 @@ Python, pandas, SQLAlchemy, PostgreSQL, Apache Airflow, BigQuery, Docker Compose
 - `mt5_service` has no authentication. It listens on localhost only.
 - Airflow runs in `standalone` mode with SQLite, which is meant for development.
 - The BigQuery sandbox deletes tables and views after 60 days. The load recreates the `staging` tables on its next run; the `mart` views have to be created again by hand.
-- The load does not create the mart views. `check_mart` fails if one it reads is missing, but has no unit test of its own, and it does not check the values in the columns.
+- The load does not create the mart views. `check_mart` fails if one it reads is missing, but it does not check the values in the columns. Its unit test covers the pass or fail decision, not the SQL.
+- The DAG has no automated test: Airflow does not run on Windows, where CI runs.
 - Every run reloads every table in full. Larger data would need an incremental load.
 - Features are computed over the whole table on every run. This is fine at a few thousand rows, but would need to be incremental at a larger scale.
 
 ## Next steps
 
-- Unit tests for the load and the mart check, with a fake BigQuery.
+- A Linux CI job that imports the DAG.
 - dbt for the transformations and data tests.
 
 ## License
