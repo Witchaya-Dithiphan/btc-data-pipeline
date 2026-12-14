@@ -449,6 +449,23 @@ ORDER BY side;
 
 <sub>Signals from May to 14 December 2026. A positive move means the price went the signalled way. The averages are positive while the medians are negative and less than half went the right way, so a few large moves carry the average. This is not profit: there is no spread, stop-loss or take-profit, and signals close together share most of the same 24 hours.</sub>
 
+#### Daily summary and data health
+
+Two more views are built for reading directly rather than joining:
+
+| View | One row is | Shows |
+|---|---|---|
+| `daily_summary` | A symbol, timeframe and UTC day | Open, high, low, close, the number of candles, and the change from the previous day's close |
+| `data_health` | The whole dataset | How old the newest candle is, candles missing between existing ones, and the row count of each layer |
+
+`SELECT * FROM mart.data_health` on 14 December 2026:
+
+| latest_candle (UTC) | hours_old | missing_candles | raw_rows | price_rows | feature_rows | signal_rows |
+|---|---|---|---|---|---|---|
+| 2026-12-14 19:00 | 1 | 0 | 5,080 | 5,080 | 5,080 | 4,881 |
+
+`signal_rows` is 199 lower because of the EMA200 warm-up. `missing_candles` only sees gaps between candles that exist, so a pipeline that has stopped shows up in `hours_old`, not there. The first day and today have fewer than 24 candles, and `daily_summary` shows that in `candles`.
+
 #### Checking the mart
 
 A wrong view does not raise an error, it just returns wrong numbers. After every load, `check_mart` counts six kinds of problem, and all of them must be 0:
@@ -689,6 +706,7 @@ Python, pandas, SQLAlchemy, PostgreSQL, Apache Airflow, BigQuery, Docker Compose
 - [x] Automatic checks on the data mart after each load
 - [x] Price move after each signal in the data mart
 - [x] Discord alert when a task fails
+- [x] Daily summary and data health views
 
 ## Known limitations
 
@@ -707,7 +725,7 @@ Python, pandas, SQLAlchemy, PostgreSQL, Apache Airflow, BigQuery, Docker Compose
 - `mt5_service` has no authentication. It listens on localhost only.
 - Airflow runs in `standalone` mode with SQLite, which is meant for development.
 - The BigQuery sandbox deletes tables and views after 60 days. The load recreates the `staging` tables on its next run; the `mart` views have to be created again by hand.
-- The load does not create the mart views. `check_mart` fails if one it reads is missing, but it does not check the values in the columns. Its unit test covers the pass or fail decision, not the SQL.
+- The load does not create the mart views. `check_mart` fails if one it reads is missing, but it does not check the values in the columns or the `daily_summary` and `data_health` views. Its unit test covers the pass or fail decision, not the SQL.
 - The DAG has no automated test: Airflow does not run on Windows, where CI runs.
 - Every run reloads every table in full. Larger data would need an incremental load.
 - Features are computed over the whole table on every run. This is fine at a few thousand rows, but would need to be incremental at a larger scale.
