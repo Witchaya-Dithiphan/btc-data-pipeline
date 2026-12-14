@@ -7,7 +7,7 @@
 ![Docker Compose](https://img.shields.io/badge/Docker-Compose-2496ED?logo=docker&logoColor=white)
 ![BigQuery](https://img.shields.io/badge/BigQuery-sandbox-669DF6?logo=googlebigquery&logoColor=white)
 
-An hourly ETL pipeline for Bitcoin price data, with an executor that turns its signals into orders. Apache Airflow pulls BTCUSD 1-hour candles from MetaTrader 5, keeps the raw data, cleans it, checks its quality, computes features and produces trading signals in PostgreSQL. A separate process sends those signals as orders to a demo account, then copies what the broker actually did back into the database. At the end of every hourly run the tables are copied to BigQuery for analysis.
+An hourly ETL pipeline for Bitcoin price data, with an executor that turns its signals into orders. Apache Airflow pulls BTCUSD 1-hour candles from MetaTrader 5, keeps the raw data, cleans it, checks its quality, computes features and produces trading signals in PostgreSQL. A separate process sends those signals as orders to a demo account, then copies what the broker actually did back into the database. At the end of every hourly run the tables are copied to BigQuery, where a star schema data mart sits on top of them.
 
 > **Status: working end to end** on one Windows machine with a demo account, from the hourly data load to the trade results. See [Known limitations](#known-limitations) for what it does not do yet.
 
@@ -65,6 +65,7 @@ flowchart LR
     O --> V[v_trades view]
     D --> V
     S -->|then load every table| BQ[(BigQuery<br/>staging)]
+    BQ --> M[mart views<br/>star schema]
 ```
 
 Where each part runs:
@@ -328,10 +329,10 @@ A signal that needs a trade starts as `pending`. It becomes `expired` if it gets
 PostgreSQL stays the database the system runs on. BigQuery holds a copy for analysis, so heavy queries never touch the tables the pipeline and the executor use.
 
 ```
-PostgreSQL  --load_to_bigquery-->  staging (copy of 7 tables)  -->  mart (not built yet)
+PostgreSQL  --load_to_bigquery-->  staging (copy of 7 tables)  -->  mart (star schema views)
 ```
 
-The dataset `staging` receives `raw_prices`, `prices`, `features`, `signals`, `orders`, `deals` and `quality_checks`. `schema_migrations` and `executor_heartbeat` only matter to the running system and are not copied. The dataset `mart` is empty for now; it is meant for the star schema.
+The dataset `staging` receives `raw_prices`, `prices`, `features`, `signals`, `orders`, `deals` and `quality_checks`. `schema_migrations` and `executor_heartbeat` only matter to the running system and are not copied. The dataset `mart` holds the star schema described below.
 
 | Choice | Why |
 |---|---|
@@ -341,6 +342,71 @@ The dataset `staging` receives `raw_prices`, `prices`, `features`, `signals`, `o
 | The service account can only edit data and run jobs; its key is kept outside the repository and mounted read-only | A leaked key or container gives limited access |
 
 The copy can be up to one run (an hour) behind PostgreSQL: an order or a deal created after the load appears at the next one. Tables are read one after another, so two of them can disagree until then.
+
+### The data mart
+
+```mermaid
+erDiagram
+    dim_date ||--o{ fact_candle : date_key
+    dim_hour ||--o{ fact_candle : hour_key
+
+    dim_date {
+        date date_key "UTC day"
+        int year
+        int month
+        string day_name
+    }
+    fact_candle {
+        string symbol
+        string timeframe
+        timestamp open_time
+        date date_key
+        int hour_key
+        numeric open_high_low_close "four columns"
+        int tick_volume
+        float candle_range
+        float atr
+        float ema200
+        int entry_signal "1 buy, -1 sell, 0 none, NULL warm-up"
+    }
+    dim_hour {
+        int hour_key "0 to 23, UTC"
+        int hour_thai
+        string session "Asia, London, New York, Other"
+    }
+```
+
+One row of `fact_candle` is one candle of one symbol and timeframe. It also carries `spread_usd`.
+
+| Choice | Why |
+|---|---|
+| `fact_candle` starts from `prices` and uses `LEFT JOIN` | The first 199 candles have no signal while EMA200 warms up. An inner join would drop them |
+| Indicators are columns of the fact, not dimensions | They are measurements to average, not labels to group by |
+| Views instead of tables | The data is small, a view is always as fresh as `staging`, and nothing has to be refreshed |
+| Session hours are a simple fixed split in UTC | Asia 0-7, London 8-12, New York 13-20, Other 21-23. Daylight saving is ignored |
+
+The SQL is in [`sql/bigquery/`](sql/bigquery/). One question it answers:
+
+```sql
+SELECT session,
+       COUNT(*) AS candles,
+       COUNTIF(entry_signal != 0) AS signals,
+       ROUND(100 * COUNTIF(entry_signal != 0) / COUNT(*), 1) AS signal_pct,
+       ROUND(AVG(candle_range)) AS avg_range_usd
+FROM mart.fact_candle
+JOIN mart.dim_hour USING (hour_key)
+GROUP BY session
+ORDER BY avg_range_usd DESC;
+```
+
+| session | candles | signals | signal_pct | avg_range_usd |
+|---|---|---|---|---|
+| New York | 1,693 | 222 | 13.1 | 509 |
+| London | 1,060 | 69 | 6.5 | 403 |
+| Other | 633 | 44 | 7.0 | 402 |
+| Asia | 1,692 | 84 | 5.0 | 397 |
+
+<sub>Candles from May to 14 December 2026. This counts how often the rules were met, not whether trading them would make money.</sub>
 
 ## Querying the data
 
@@ -496,6 +562,8 @@ For BigQuery, first:
 2. Create a service account with the roles **BigQuery Data Editor** and **BigQuery Job User**, and download a JSON key to a folder outside the repository.
 3. Set `GOOGLE_APPLICATION_CREDENTIALS` in `.env` to the path of that key. Docker Compose does not start without it.
 
+After the first load into `staging`, run the files in `sql/bigquery/` in order in the BigQuery console to create the mart.
+
 ```bash
 python -m venv .venv
 .venv\Scripts\activate
@@ -531,7 +599,7 @@ Run the tests with `python -m pytest`. GitHub Actions runs them on every push an
 dags/        the Airflow DAG
 executor/    sends orders to the demo account
 pipeline/    ETL steps, backfill and mt5_service
-sql/         table definitions, applied in order
+sql/         Postgres tables, applied in order; bigquery/ holds the mart views
 scripts/     migrations, backtest data download and backtest runners
 src/         trading strategy, risk sizing and backtest engine
 docker/      database initialisation and the Airflow image
@@ -559,7 +627,7 @@ Python, pandas, SQLAlchemy, PostgreSQL, Apache Airflow, BigQuery, Docker Compose
 - [x] CI with GitHub Actions
 - [x] Recovery of signals left in `sending`
 - [x] Hourly load into BigQuery
-- [ ] Star schema data mart in BigQuery
+- [x] Star schema data mart in BigQuery
 
 ## Known limitations
 
@@ -576,13 +644,15 @@ Python, pandas, SQLAlchemy, PostgreSQL, Apache Airflow, BigQuery, Docker Compose
 - The quality checks pass on an empty `prices` table.
 - `mt5_service` has no authentication. It listens on localhost only.
 - Airflow runs in `standalone` mode with SQLite, which is meant for development.
-- The BigQuery sandbox deletes tables and views after 60 days. The load recreates the `staging` tables on its next run.
+- The BigQuery sandbox deletes tables and views after 60 days. The load recreates the `staging` tables on its next run; the `mart` views have to be created again by hand.
+- The mart views are not tested automatically, and the load does not create them.
 - Every run reloads every table in full. Larger data would need an incremental load.
 - Features are computed over the whole table on every run. This is fine at a few thousand rows, but would need to be incremental at a larger scale.
 
 ## Next steps
 
-- A data mart in BigQuery as a star schema: `dim_date`, `dim_hour` and `fact_candle`.
+- Automatic checks on the mart after each load: row count against `prices`, one row per candle, every row finds its dimensions.
+- A table of how price moved after each signal.
 - dbt for the transformations and data tests.
 
 ## License
