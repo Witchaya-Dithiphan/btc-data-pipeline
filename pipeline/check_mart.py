@@ -57,7 +57,12 @@ SELECT
      FROM mart.fact_order) AS order_duplicate_rows,
 
   (SELECT COUNT(*) - COUNT(DISTINCT order_id)
-     FROM mart.fact_trade) AS trade_duplicate_rows
+     FROM mart.fact_trade) AS trade_duplicate_rows,
+
+  -- the signal rows compared against the baseline are the ones in the outcome fact
+  (SELECT COUNT(*) FROM mart.signal_vs_baseline WHERE sample = 'signal' AND horizon_h = 1)
+    - (SELECT COUNT(*) FROM mart.fact_signal_outcome WHERE move_1h IS NOT NULL)
+    AS signal_sample_difference
 """
 
 
