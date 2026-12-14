@@ -11,6 +11,9 @@ SELECT
     p.tick_volume, p.spread_usd,
     p.high - p.low                               AS candle_range,
     f.atr, f.ema200,
+    -- the three conditions behind entry_signal: 1 up, -1 down, 0 none
+    -- (volume_signal is only 1 or 0); NULL during warm-up
+    s.breakout_signal, s.trend_signal, s.volume_signal,
     s.entry_signal
 FROM staging.prices AS p
 -- LEFT JOIN: the first candles have no signal yet (indicator warm-up).
