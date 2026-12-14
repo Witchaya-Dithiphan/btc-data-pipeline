@@ -27,7 +27,14 @@ SELECT
   (SELECT COUNT(*)
      FROM mart.fact_candle AS f
      LEFT JOIN mart.dim_hour AS h USING (hour_key)
-    WHERE h.hour_key IS NULL) AS missing_hours
+    WHERE h.hour_key IS NULL) AS missing_hours,
+
+  -- every signal in staging has exactly one outcome row
+  (SELECT COUNT(*) FROM mart.fact_signal_outcome)
+    - (SELECT COUNT(*) FROM staging.signals WHERE entry_signal != 0) AS outcome_row_difference,
+
+  (SELECT COUNT(*) - COUNT(DISTINCT CONCAT(symbol, timeframe, CAST(open_time AS STRING)))
+     FROM mart.fact_signal_outcome) AS outcome_duplicate_rows
 """
 
 if __name__ == "__main__":
