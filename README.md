@@ -110,6 +110,8 @@ extract -> clean -> quality -> features -> signals -> load_to_bigquery -> check_
 
 Every task runs one module with the same command you can run by hand, so the logic is not tied to Airflow. `pipeline/backfill.py` is run manually to load history or to fill a gap after the machine was off.
 
+The alert is optional and comes from `pipeline/alert.py`: without `ALERT_WEBHOOK_URL` nothing is sent. The webhook URL is a secret, and `requests` puts it in its error messages, so only the type of a send error is logged.
+
 | Setting | Value | Why |
 |---|---|---|
 | `catchup` | `False` | Extract only fetches the latest candles, so rerunning missed hours would recover nothing |
@@ -117,6 +119,7 @@ Every task runs one module with the same command you can run by hand, so the log
 | `retries` | 4, 30 seconds apart | Gives a late candle or a busy terminal another chance. Anything slower is picked up by the next hourly run |
 | `retries` on `quality` and `check_mart` | 0 | Checking the same bad data again gives the same result |
 | `execution_timeout` | 1 minute | A hung request must not block the following hours |
+| `on_failure_callback` | `notify_failure` | Sends a Discord message once a task has used up its retries, so a red run does not wait until someone opens Airflow |
 
 ## Order execution
 
@@ -617,6 +620,8 @@ For BigQuery, first:
 
 After the first load into `staging`, run the files in `sql/bigquery/` in order in the BigQuery console to create the mart.
 
+For alerts (optional), create a Discord webhook and set `ALERT_WEBHOOK_URL` in `.env`.
+
 ```bash
 python -m venv .venv
 .venv\Scripts\activate
@@ -683,6 +688,7 @@ Python, pandas, SQLAlchemy, PostgreSQL, Apache Airflow, BigQuery, Docker Compose
 - [x] Star schema data mart in BigQuery
 - [x] Automatic checks on the data mart after each load
 - [x] Price move after each signal in the data mart
+- [x] Discord alert when a task fails
 
 ## Known limitations
 
@@ -694,6 +700,7 @@ Python, pandas, SQLAlchemy, PostgreSQL, Apache Airflow, BigQuery, Docker Compose
 - `v_trades` assumes a position is closed by a single deal and a contract size of 1. It has no MAE or MFE, unlike the backtest.
 - Stop-loss and take-profit are set from the requested price, so slippage changes the real risk slightly.
 - The executor assumes a symbol with 2 decimals and the contract size in `config.py`.
+- The failure alert is sent by Airflow, so nothing arrives when the machine is off or Airflow is down. Sending has been tried by hand and with a fake webhook in the tests, not yet seen from a real task failure.
 - Extract asks for the latest candles, not the ones for its run's time window, so an old run cannot be replayed. Gaps are filled with `backfill`.
 - Features and signals that already exist are not recalculated when older history is added, although a longer history changes EMA200.
 - The quality checks pass on an empty `prices` table.

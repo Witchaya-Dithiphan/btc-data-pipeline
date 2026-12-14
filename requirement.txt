@@ -9,3 +9,4 @@ psycopg[binary]
 sqlalchemy
 google-cloud-bigquery
 pyarrow
+requests

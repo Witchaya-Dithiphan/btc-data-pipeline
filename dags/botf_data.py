@@ -10,6 +10,8 @@ import pendulum
 from airflow.providers.standard.operators.bash import BashOperator
 from airflow.sdk import DAG
 
+from pipeline.alert import notify_failure
+
 with DAG(
     dag_id="btc_data_pipeline",
     # Minute 1 of every hour: the bar that just closed needs a moment to appear.
@@ -25,6 +27,8 @@ with DAG(
         "retry_delay": timedelta(seconds=30),
         # a hung request must not block the following hours
         "execution_timeout": timedelta(minutes=1),
+        # called after the last retry has failed
+        "on_failure_callback": notify_failure,
     },
     description="Hourly BTCUSD bars: extract, clean, check quality, features, signals, load to BigQuery, check the mart",
     tags=["btc", "etl"],
