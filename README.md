@@ -356,6 +356,8 @@ erDiagram
     dim_hour ||--o{ fact_candle : hour_key
     dim_date ||--o{ fact_signal_outcome : date_key
     dim_hour ||--o{ fact_signal_outcome : hour_key
+    dim_date ||--o{ fact_quality_check : date_key
+    dim_hour ||--o{ fact_quality_check : hour_key
 
     dim_date {
         date date_key "UTC day"
@@ -393,6 +395,16 @@ erDiagram
         numeric move_4h
         numeric move_24h
     }
+    fact_quality_check {
+        int quality_check_id
+        timestamp checked_at
+        date date_key
+        int hour_key
+        string check_name
+        string severity "fail or warn"
+        int n_rows
+        bool has_problem
+    }
     dim_hour {
         int hour_key "0 to 23, UTC"
         int hour_thai
@@ -400,7 +412,7 @@ erDiagram
     }
 ```
 
-One row of `fact_candle` is one candle of one symbol and timeframe. It also carries `spread_usd`. One row of `fact_signal_outcome` is one buy or sell signal. Both facts share the two dimensions.
+One row of `fact_candle` is one candle of one symbol and timeframe. It also carries `spread_usd`. One row of `fact_signal_outcome` is one buy or sell signal. One row of `fact_quality_check` is the result of one check in one pipeline run. All three facts share the two dimensions.
 
 | Choice | Why |
 |---|---|
@@ -455,6 +467,25 @@ ORDER BY side;
 
 <sub>Signals from May to 14 December 2026. A positive move means the price went the signalled way. The averages are positive while the medians are negative and less than half went the right way, so a few large moves carry the average. This is not profit: there is no spread, stop-loss or take-profit, and signals close together share most of the same 24 hours.</sub>
 
+And how often each quality check has found a problem:
+
+```sql
+SELECT check_name, severity, COUNT(*) AS runs, COUNTIF(has_problem) AS problems
+FROM mart.fact_quality_check
+GROUP BY check_name, severity
+ORDER BY problems DESC, check_name;
+```
+
+| check_name | severity | runs | problems |
+|---|---|---|---|
+| missing_bars | warn | 71 | 4 |
+| stale_data | fail | 71 | 3 |
+| executor_stale | warn | 28 | 0 |
+| high_below_low | fail | 71 | 0 |
+| price_not_positive | fail | 71 | 0 |
+
+<sub>All runs from 10 to 14 December 2026. The last problem was on 11 December, while the pipeline was still being built. `executor_stale` has fewer runs because it was added later.</sub>
+
 #### Daily summary and data health
 
 Two more views are built for reading directly rather than joining:
@@ -474,7 +505,7 @@ Two more views are built for reading directly rather than joining:
 
 #### Checking the mart
 
-A wrong view does not raise an error, it just returns wrong numbers. After every load, `check_mart` counts six kinds of problem, and all of them must be 0:
+A wrong view does not raise an error, it just returns wrong numbers. After every load, `check_mart` counts nine kinds of problem, and all of them must be 0:
 
 | Check | Catches |
 |---|---|
@@ -484,6 +515,9 @@ A wrong view does not raise an error, it just returns wrong numbers. After every
 | `missing_hours`: fact rows with no row in `dim_hour` | The same, for hours |
 | `outcome_row_difference`: rows in `fact_signal_outcome` minus buy and sell rows in `staging.signals` | Signals lost or multiplied |
 | `outcome_duplicate_rows`: rows minus distinct `symbol`, `timeframe`, `open_time` | The grain of the second fact is broken |
+| `quality_row_difference`: rows in `fact_quality_check` minus rows in `staging.quality_checks` | Check results lost or multiplied |
+| `quality_duplicate_rows`: rows minus distinct `quality_check_id` | The grain of the third fact is broken |
+| `quality_missing_dates`: quality rows with no row in `dim_date` | A check run on a day with no candle. `dim_date` is built from candles, so such a day would drop out of charts |
 
 It runs after the load, so it raises an alarm and does not block: by the time it fails, the data is already in BigQuery. To see that it can fail, the row count of `staging` was faked as 1 in a test run, and it exited with an error naming `row_difference`.
 
@@ -713,6 +747,7 @@ Python, pandas, SQLAlchemy, PostgreSQL, Apache Airflow, BigQuery, Docker Compose
 - [x] Price move after each signal in the data mart
 - [x] Discord alert when a task fails
 - [x] Daily summary and data health views
+- [x] Quality check history in the data mart
 
 ## Known limitations
 
