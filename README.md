@@ -32,8 +32,6 @@ The hourly DAG in Airflow, with no failed runs over the 24 hours shown:
 
 ![Airflow overview of btc_data_pipeline: every task green, 0 failed runs](docs/images/airflow.png)
 
-<sub>Taken before the BigQuery load task was added.</sub>
-
 A trade sent by the executor, in the history of the demo account. The comment is the id of the signal and the magic number marks it as the bot's. The signal was set by hand for this test, and the position was closed by hand.
 
 ![MT5 history row: BUY 0.01 BTCUSD with stop-loss, take-profit and comment BTCUSD-H1-1797177600](docs/images/mt5-history.png)
