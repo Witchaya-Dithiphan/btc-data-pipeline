@@ -1,0 +1,43 @@
+"""Check that the BigQuery mart still matches staging.
+
+Run from the project root:  python -m pipeline.check_mart
+Every number must be 0. Otherwise the script exits with an error, which turns the
+Airflow task red. A missing view (the sandbox deletes it after 60 days) fails too.
+"""
+from dotenv import load_dotenv
+from google.cloud import bigquery
+
+# Each column counts one kind of problem.
+CHECKS = """
+SELECT
+  -- rows gained or lost between staging and the fact view
+  (SELECT COUNT(*) FROM mart.fact_candle)
+    - (SELECT COUNT(*) FROM staging.prices) AS row_difference,
+
+  -- broken grain: more than one row for the same candle
+  (SELECT COUNT(*) - COUNT(DISTINCT CONCAT(symbol, timeframe, CAST(open_time AS STRING)))
+     FROM mart.fact_candle) AS duplicate_rows,
+
+  -- fact rows with no partner in a dimension
+  (SELECT COUNT(*)
+     FROM mart.fact_candle AS f
+     LEFT JOIN mart.dim_date AS d USING (date_key)
+    WHERE d.date_key IS NULL) AS missing_dates,
+
+  (SELECT COUNT(*)
+     FROM mart.fact_candle AS f
+     LEFT JOIN mart.dim_hour AS h USING (hour_key)
+    WHERE h.hour_key IS NULL) AS missing_hours
+"""
+
+if __name__ == "__main__":
+    load_dotenv()  # sets GOOGLE_APPLICATION_CREDENTIALS before the client is created
+    client = bigquery.Client()
+
+    # The query returns exactly one row.
+    row = dict(next(iter(client.query(CHECKS).result())))
+    print(row)
+
+    failed = [name for name, value in row.items() if value != 0]
+    if failed:
+        raise SystemExit(f"mart check failed: {failed}")

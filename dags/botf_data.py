@@ -1,4 +1,4 @@
-"""Hourly data pipeline: MT5 bars -> raw_prices -> prices -> features -> signals -> BigQuery.
+"""Hourly data pipeline: MT5 bars -> raw_prices -> prices -> features -> signals -> BigQuery -> mart check.
 
 Each task runs one pipeline module, the same command you can run by hand, so the
 logic lives in pipeline/ and this file only sets the order and the schedule.
@@ -26,7 +26,7 @@ with DAG(
         # a hung request must not block the following hours
         "execution_timeout": timedelta(minutes=1),
     },
-    description="Hourly BTCUSD bars: extract, clean, check quality, features, signals, load to BigQuery",
+    description="Hourly BTCUSD bars: extract, clean, check quality, features, signals, load to BigQuery, check the mart",
     tags=["btc", "etl"],
 ):
     extract = BashOperator(task_id="extract", bash_command="python -m pipeline.extract_mt5")
@@ -36,9 +36,13 @@ with DAG(
     features = BashOperator(task_id="features", bash_command="python -m pipeline.features")
     signals = BashOperator(task_id="signals", bash_command="python -m pipeline.signals")
 
-    # Last on purpose: if BigQuery is down, signals are still produced, and the
+    # After signals on purpose: if BigQuery is down, signals are still produced, and the
     # next run reloads every table.
     load_to_bigquery = BashOperator(task_id="load_to_bigquery", bash_command="python -m pipeline.load_to_bigquery")
 
+    # Runs after the load, so it only raises the alarm: bad rows are already in BigQuery.
+    # No retries, for the same reason as quality; the next hour checks again.
+    check_mart = BashOperator(task_id="check_mart", bash_command="python -m pipeline.check_mart", retries=0)
+
     # A failed step stops everything after it.
-    extract >> clean >> quality >> features >> signals >> load_to_bigquery
+    extract >> clean >> quality >> features >> signals >> load_to_bigquery >> check_mart
