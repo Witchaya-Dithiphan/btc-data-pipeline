@@ -358,6 +358,10 @@ erDiagram
     dim_hour ||--o{ fact_signal_outcome : hour_key
     dim_date ||--o{ fact_quality_check : date_key
     dim_hour ||--o{ fact_quality_check : hour_key
+    dim_date ||--o{ fact_order : date_key
+    dim_hour ||--o{ fact_order : hour_key
+    dim_date ||--o{ fact_trade : date_key
+    dim_hour ||--o{ fact_trade : hour_key
 
     dim_date {
         date date_key "UTC day"
@@ -406,6 +410,28 @@ erDiagram
         int n_rows
         bool has_problem
     }
+    fact_order {
+        int order_id
+        date date_key "sent"
+        int hour_key
+        string side
+        float req_price
+        float fill_price
+        float slippage_usd
+        float latency_sec
+        int delay_after_close_sec
+    }
+    fact_trade {
+        int order_id
+        date date_key "exit"
+        int hour_key
+        string side
+        timestamp entry_time
+        timestamp exit_time
+        string exit_reason
+        int holding_minutes
+        float pnl
+    }
     dim_hour {
         int hour_key "0 to 23, UTC"
         int hour_thai
@@ -413,7 +439,7 @@ erDiagram
     }
 ```
 
-One row of `fact_candle` is one candle of one symbol and timeframe. It also carries `spread_usd`. One row of `fact_signal_outcome` is one buy or sell signal. One row of `fact_quality_check` is the result of one check in one pipeline run. All three facts share the two dimensions.
+One row of `fact_candle` is one candle of one symbol and timeframe. It also carries `spread_usd`. One row of `fact_signal_outcome` is one buy or sell signal. One row of `fact_quality_check` is the result of one check in one pipeline run. One row of `fact_order` is one order the executor sent, and one row of `fact_trade` is one of those trades that has closed. All the facts share the two dimensions.
 
 | Choice | Why |
 |---|---|
@@ -488,6 +514,21 @@ ORDER BY problems DESC, check_name;
 
 <sub>All runs from 10 to 14 December 2026. The last problem was on 11 December, while the pipeline was still being built. `executor_stale` has fewer runs because it was added later.</sub>
 
+How well the orders were sent:
+
+```sql
+SELECT order_id, side, ROUND(slippage_usd, 2) AS slippage_usd, latency_sec, delay_after_close_sec
+FROM mart.fact_order
+ORDER BY order_id;
+```
+
+| order_id | side | slippage_usd | latency_sec | delay_after_close_sec |
+|---|---|---|---|---|
+| 17 | sell | -8.62 | 0.16 | 111 |
+| 18 | sell | -12.55 | 0.17 | 80 |
+
+<sub>Every order on the demo account as of 14 December 2026. Negative slippage means a better price than asked. Two orders show that the measures work, not how the system performs. The delay is mostly the schedule: the pipeline starts a minute after the candle closes, then the executor picks the signal up.</sub>
+
 #### Daily summary and data health
 
 Two more views are built for reading directly rather than joining:
@@ -507,7 +548,7 @@ Two more views are built for reading directly rather than joining:
 
 #### Checking the mart
 
-A wrong view does not raise an error, it just returns wrong numbers. After every load, `check_mart` counts nine kinds of problem, and all of them must be 0:
+A wrong view does not raise an error, it just returns wrong numbers. After every load, `check_mart` counts twelve kinds of problem, and all of them must be 0:
 
 | Check | Catches |
 |---|---|
@@ -520,6 +561,9 @@ A wrong view does not raise an error, it just returns wrong numbers. After every
 | `quality_row_difference`: rows in `fact_quality_check` minus rows in `staging.quality_checks` | Check results lost or multiplied |
 | `quality_duplicate_rows`: rows minus distinct `quality_check_id` | The grain of the third fact is broken |
 | `quality_missing_dates`: quality rows with no row in `dim_date` | A check run on a day with no candle. `dim_date` is built from candles, so such a day would drop out of charts |
+| `order_row_difference`: rows in `fact_order` minus rows in `staging.orders` | Orders lost or multiplied |
+| `order_duplicate_rows`: rows minus distinct `order_id` | The grain of `fact_order` is broken |
+| `trade_duplicate_rows`: rows minus distinct `order_id` in `fact_trade` | A position closed in parts, which the view does not handle |
 
 It runs after the load, so it raises an alarm and does not block: by the time it fails, the data is already in BigQuery. To see that it can fail, the row count of `staging` was faked as 1 in a test run, and it exited with an error naming `row_difference`.
 
@@ -750,6 +794,7 @@ Python, pandas, SQLAlchemy, PostgreSQL, Apache Airflow, BigQuery, Docker Compose
 - [x] Discord alert when a task fails
 - [x] Daily summary and data health views
 - [x] Quality check history in the data mart
+- [x] Order and trade facts in the data mart
 
 ## Known limitations
 
@@ -758,7 +803,8 @@ Python, pandas, SQLAlchemy, PostgreSQL, Apache Airflow, BigQuery, Docker Compose
 - Recovery of a signal left in `sending` looks back 7 days in the MT5 history and assumes only one executor is running. It has been tested with a fake MT5, not against the demo account.
 - The duplicate check looks back 7 days in MT5 history.
 - Deals are synced only while the executor runs, and only for the last 30 days.
-- `v_trades` assumes a position is closed by a single deal and a contract size of 1. It has no MAE or MFE, unlike the backtest.
+- `v_trades` and `mart.fact_trade` assume a position is closed by a single deal.
+- `v_trades` also assumes a contract size of 1. It has no MAE or MFE, unlike the backtest.
 - Stop-loss and take-profit are set from the requested price, so slippage changes the real risk slightly.
 - The executor assumes a symbol with 2 decimals and the contract size in `config.py`.
 - The failure alert is sent by Airflow, so nothing arrives when the machine is off or Airflow is down. Sending has been tried by hand and with a fake webhook in the tests, not yet seen from a real task failure.
