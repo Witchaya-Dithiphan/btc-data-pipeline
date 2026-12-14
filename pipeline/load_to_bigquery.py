@@ -12,11 +12,12 @@ from pipeline.db import get_engine
 # Business tables only; schema_migrations and executor_heartbeat stay local.
 TABLES = ["raw_prices", "prices", "features", "signals", "orders", "deals", "quality_checks"]
 
-if __name__ == "__main__":
-    # get_engine() loads .env, so it must run before the BigQuery client.
-    engine = get_engine()
-    client = bigquery.Client()
 
+def load(engine, client):
+    """Replace every table in BigQuery staging with the current Postgres rows.
+
+    Both arguments are passed in so the tests can use fakes.
+    """
     # Full refresh: the tables are small and the sandbox does not allow MERGE.
     config = bigquery.LoadJobConfig(write_disposition="WRITE_TRUNCATE")
 
@@ -30,3 +31,10 @@ if __name__ == "__main__":
         job = client.load_table_from_dataframe(df, f"staging.{table}", job_config=config)
         job.result()  # wait for the load and raise if it failed
         print(f"{table}: {len(df)} rows")
+
+
+if __name__ == "__main__":
+    # get_engine() loads .env, so it must run before the BigQuery client.
+    engine = get_engine()
+    client = bigquery.Client()
+    load(engine, client)
