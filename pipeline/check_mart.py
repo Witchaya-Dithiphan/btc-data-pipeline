@@ -47,7 +47,17 @@ SELECT
   (SELECT COUNT(*)
      FROM mart.fact_quality_check AS q
      LEFT JOIN mart.dim_date AS d USING (date_key)
-    WHERE d.date_key IS NULL) AS quality_missing_dates
+    WHERE d.date_key IS NULL) AS quality_missing_dates,
+
+  -- open trades are not in fact_trade, so only its grain is checked
+  (SELECT COUNT(*) FROM mart.fact_order)
+    - (SELECT COUNT(*) FROM staging.orders) AS order_row_difference,
+
+  (SELECT COUNT(*) - COUNT(DISTINCT order_id)
+     FROM mart.fact_order) AS order_duplicate_rows,
+
+  (SELECT COUNT(*) - COUNT(DISTINCT order_id)
+     FROM mart.fact_trade) AS trade_duplicate_rows
 """
 
 
