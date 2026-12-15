@@ -1,6 +1,6 @@
-# BTC Data Pipeline
+# BTC Trading Data Platform
 
-[![tests](https://github.com/Witchaya-Dithiphan/btc-data-pipeline/actions/workflows/test.yml/badge.svg?branch=main)](https://github.com/Witchaya-Dithiphan/btc-data-pipeline/actions/workflows/test.yml)
+[![tests](https://github.com/Witchaya-Dithiphan/btc-trading-data-platform/actions/workflows/test.yml/badge.svg?branch=main)](https://github.com/Witchaya-Dithiphan/btc-trading-data-platform/actions/workflows/test.yml)
 ![Python 3.11](https://img.shields.io/badge/Python-3.11-3776AB?logo=python&logoColor=white)
 ![Apache Airflow 3.4.1](https://img.shields.io/badge/Airflow-3.4.1-017CEE?logo=apacheairflow&logoColor=white)
 ![PostgreSQL 19](https://img.shields.io/badge/PostgreSQL-19-4169E1?logo=postgresql&logoColor=white)
