@@ -134,12 +134,149 @@ In PostgreSQL:
 
 ```mermaid
 erDiagram
-    raw_prices ||..o| prices : "cleaned into"
-    prices ||--o| features : "FK"
-    prices ||..o| signals : "same candle"
-    signals ||--o| orders : "FK + UNIQUE"
-    orders ||..o{ deals : "broker order id"
+    raw_prices ||..o| prices : "cleaned into (no FK)"
+    prices ||--o| features : "FK, cascade delete"
+    prices ||..o| signals : "same candle (no FK)"
+    signals ||--o| orders : "FK + UNIQUE, one order per signal"
+    orders ||..o{ deals : "mt5_order (no FK)"
+    orders ||..o| v_trades : "view"
+    deals ||..o{ v_trades : "view"
+
+    raw_prices {
+        text symbol PK
+        text timeframe PK
+        bigint time PK "Unix seconds, as sent"
+        numeric open
+        numeric high
+        numeric low
+        numeric close
+        bigint tick_volume
+        int spread
+        bigint real_volume
+        timestamptz fetched_at
+    }
+
+    prices {
+        text symbol PK
+        text timeframe PK
+        timestamptz open_time PK "UTC"
+        numeric open
+        numeric high
+        numeric low
+        numeric close
+        bigint tick_volume
+        int spread "in points"
+        numeric spread_usd
+        timestamptz cleaned_at
+    }
+
+    features {
+        text symbol PK,FK
+        text timeframe PK,FK
+        timestamptz open_time PK,FK
+        double ema200 "NULL during warm-up"
+        double bb_high
+        double bb_low
+        double volume_sma
+        double atr
+        double sl_distance
+        timestamptz computed_at
+    }
+
+    signals {
+        text symbol PK
+        text timeframe PK
+        timestamptz open_time PK
+        int breakout_signal
+        int trend_signal
+        int volume_signal
+        int entry_signal "1 buy, -1 sell, 0 none"
+        text status "NULL if no trade"
+        timestamptz created_at
+        timestamptz updated_at
+    }
+
+    orders {
+        int id PK
+        text client_id UK "also the MT5 comment"
+        text symbol FK,UK
+        text timeframe FK,UK
+        timestamptz open_time FK,UK
+        text side
+        numeric lot
+        numeric balance_at_send
+        numeric req_price
+        numeric sl
+        numeric tp
+        numeric spread_at_send
+        double atr
+        double sl_distance
+        numeric fill_price "NULL if failed"
+        bigint mt5_order UK "NULL if failed"
+        int retcode
+        text status
+        timestamptz sent_at
+        numeric latency_sec
+    }
+
+    deals {
+        bigint ticket PK
+        bigint position_id
+        bigint mt5_order
+        text symbol
+        bigint magic
+        timestamptz time "UTC"
+        text type "buy or sell"
+        text entry "in or out"
+        text reason "sl, tp, client, expert"
+        numeric price
+        numeric volume
+        numeric profit
+        numeric commission
+        numeric swap
+        text comment "signal id on the entry deal"
+    }
+
+    v_trades {
+        timestamptz entry_time "view: one closed trade"
+        numeric entry_price
+        text type
+        numeric lot_size
+        numeric sl_price
+        numeric tp_price
+        double sl_distance
+        double atr
+        numeric spread
+        timestamptz exit_time
+        numeric exit_price
+        text result
+        numeric pnl
+        double r_multiple
+        numeric balance
+    }
+
+    executor_heartbeat {
+        int id PK "always 1"
+        timestamptz beat_at
+    }
+
+    schema_migrations {
+        text filename PK
+        timestamptz applied_at
+    }
+
+    quality_checks {
+        int id PK
+        text run_id
+        timestamptz checked_at
+        text check_name
+        text severity "fail or warn"
+        int n_rows
+        text detail
+    }
 ```
+
+A signal that needs a trade starts as `pending`. It becomes `expired` if it gets too old, or `sending` while the executor works on it, and then `sent`, `skipped` or `failed`. An order closed by crash recovery has no `retcode` or `latency_sec`, because the broker's answer was lost. `v_trades` is a view over `orders` and `deals`. `executor_heartbeat` holds one row, the time the executor last finished a round. A `schema_migrations` table records which files in `sql/` have already been applied.
 
 `signals` has no foreign key to `prices` on purpose: it is the history of what the system decided, so it must survive when prices are rebuilt. Prices are `NUMERIC` to stay exactly as the broker sent them, and warm-up indicator values are `NULL`, not `0`.
 
@@ -157,6 +294,91 @@ erDiagram
     dim_hour ||--o{ fact_order : hour_key
     dim_date ||--o{ fact_trade : date_key
     dim_hour ||--o{ fact_trade : hour_key
+
+    dim_date {
+        date date_key "UTC day"
+        int year
+        int month
+        string day_name
+        int day_of_week "1 = Sunday"
+        bool is_weekend
+    }
+    fact_candle {
+        string symbol
+        string timeframe
+        timestamp open_time
+        date date_key
+        int hour_key
+        numeric open_high_low_close "four columns"
+        int tick_volume
+        float spread_usd
+        float candle_range
+        float atr
+        float ema200
+        int volatility_level "1 low to 3 high"
+        int breakout_signal "1, -1, 0"
+        int trend_signal "1, -1, 0"
+        int volume_signal "1 or 0"
+        int entry_signal "1 buy, -1 sell, 0 none, NULL warm-up"
+    }
+    fact_signal_outcome {
+        string symbol
+        string timeframe
+        timestamp open_time
+        date date_key
+        int hour_key
+        int direction "1 buy, -1 sell"
+        numeric signal_close
+        numeric move_1h
+        numeric move_4h
+        numeric move_24h
+    }
+    fact_quality_check {
+        int quality_check_id
+        timestamp checked_at
+        date date_key
+        int hour_key
+        string check_name
+        string severity "fail or warn"
+        int n_rows
+        bool has_problem
+    }
+    fact_order {
+        int order_id
+        string symbol
+        string timeframe
+        timestamp open_time
+        date date_key "sent"
+        int hour_key
+        string side
+        numeric lot
+        string status
+        float req_price
+        float fill_price
+        float slippage_usd
+        float latency_sec
+        int delay_after_close_sec
+    }
+    fact_trade {
+        int order_id
+        string symbol
+        string timeframe
+        date date_key "exit"
+        int hour_key
+        string side
+        timestamp entry_time
+        numeric entry_price
+        timestamp exit_time
+        numeric exit_price
+        string exit_reason
+        int holding_minutes
+        float pnl
+    }
+    dim_hour {
+        int hour_key "0 to 23, UTC"
+        int hour_thai
+        string session "Asia, London, New York, Other"
+    }
 ```
 
 | Fact | One row is | Main measures |
