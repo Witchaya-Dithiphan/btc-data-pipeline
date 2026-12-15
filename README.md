@@ -81,7 +81,25 @@ Built in Data Studio on the `mart` views, captured on 15 December 2026. The repo
 
 <sub>24 hours without a failed task or run. `load_to_bigquery` and `check_mart` appear only in the later runs because they were added during that time.</sub>
 
-Each task runs one module in `pipeline/` that can also be run by hand. A task that has used up its retries sends a Discord message.
+Each task runs one module in `pipeline/` that can also be run by hand.
+
+### Failure alerts
+
+When a task has used up its retries, Airflow calls [`pipeline/alert.py`](pipeline/alert.py), which posts one message to a Discord channel through a webhook:
+
+```
+FAILED: btc_data_pipeline.quality run scheduled__2026-12-15T01:01:00+00:00
+```
+
+`quality` and `check_mart` have no retries, so their alert is sent on the first failure. The webhook only sends; it is not a bot and takes no commands.
+
+To turn it on, set `ALERT_WEBHOOK_URL` in `.env` (without it nothing is sent), then send a test message:
+
+```bash
+python -c "from pipeline.alert import send; send('test')"
+```
+
+The URL is a secret, so a failed send logs only the error type and status code. [`tests/test_alert.py`](tests/test_alert.py) covers this with a fake webhook.
 
 ### Reliability
 
