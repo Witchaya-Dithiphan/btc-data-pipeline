@@ -15,9 +15,29 @@ An hourly data pipeline for Bitcoin prices. Airflow pulls BTCUSD 1-hour candles 
 
 <sub>As of 15 December 2026. Runs on one Windows machine with a demo account.</sub>
 
-[Architecture](#architecture) · [Dashboard](#dashboard) · [Pipeline](#the-hourly-pipeline) · [Data model](#data-model) · [Order execution](#order-execution) · [Run it](#run-it) · [Limitations](#known-limitations)
+[Dashboard](#dashboard) · [Architecture](#architecture) · [Pipeline](#the-hourly-pipeline) · [Data model](#data-model) · [Order execution](#order-execution) · [Run it](#run-it) · [Limitations](#known-limitations)
+
+## Dashboard
+
+Built in Data Studio on the `mart` views, captured on 15 December 2026. The report is private.
+
+**Data health:** can the data be trusted right now, when do the rules fire, and which checks have found problems?
+
+![Dashboard: data age, missing candles and candle count, the daily BTCUSD close, signal rate by session and by weekday, and quality check runs](docs/images/dashboard.png)
+
+**Signals vs baseline:** does a signal pick a better moment than any candle? In the data so far it does not. This measures price direction only, not profit.
+
+<details><summary>Screenshot</summary>
+
+![Signals vs baseline: share of signals followed by a move the signalled way compared with all candles, how often each entry condition holds, the move after a signal, and the 24-hour results by session and volatility](docs/images/dashboard-signals.png)
+
+</details>
 
 ## Architecture
+
+![Architecture: MetaTrader 5 feeds an hourly Airflow flow from raw_prices to signals, an executor sends orders to a demo account, and PostgreSQL tables load into a BigQuery star schema used by checks and a dashboard](docs/images/architecture.png)
+
+<details><summary>Mermaid source</summary>
 
 ```mermaid
 flowchart LR
@@ -43,25 +63,11 @@ flowchart LR
     M --> DB[dashboard]
 ```
 
+</details>
+
 PostgreSQL is what the system runs on. BigQuery holds a copy for analysis, so heavy queries never touch the tables the pipeline and the executor use.
 
 The MetaTrader 5 Python library works only on Windows, while Airflow runs in a Linux container. A small read-only HTTP service on the host hands the candles to the pipeline.
-
-## Dashboard
-
-Built in Data Studio on the `mart` views, captured on 15 December 2026. The report is private.
-
-**Data health:** can the data be trusted right now, when do the rules fire, and which checks have found problems?
-
-![Dashboard: data age, missing candles and candle count, the daily BTCUSD close, signal rate by session and by weekday, and quality check runs](docs/images/dashboard.png)
-
-**Signals vs baseline:** does a signal pick a better moment than any candle? In the data so far it does not. This measures price direction only, not profit.
-
-<details><summary>Screenshot</summary>
-
-![Signals vs baseline: share of signals followed by a move the signalled way compared with all candles, how often each entry condition holds, the move after a signal, and the 24-hour results by session and volatility](docs/images/dashboard-signals.png)
-
-</details>
 
 ## The hourly pipeline
 
@@ -128,9 +134,26 @@ A wrong view raises no error, it just returns wrong numbers. So after each load 
 
 The first scheduled runs kept arriving one candle behind. The cause was not the broker or the code: the machine clock was about 70 seconds fast, so the run at minute 1 started before the hour had ended. Since then `extract` fails loudly when the expected candle is missing.
 
+### Loading BigQuery at a larger scale
+
+**Today:** every run replaces each `staging` table. The tables hold a few thousand rows, the code is one loop, a rerun gives the same result, and the [sandbox](https://cloud.google.com/bigquery/docs/sandbox) has no `MERGE`.
+
+**The limit:** every run reads and sends every row, so run time grows with history. [Batch loads are free](https://cloud.google.com/bigquery/pricing) on the shared slot pool, so the reason to change is run time, not load fees. The signal to change is `load_to_bigquery` getting close to its 1 minute timeout.
+
+**Plan (not built):**
+
+1. Enable billing and remove the default expiration. In the sandbox, a partition expires 60 days after its own date, so partitioning by candle time would drop older history.
+2. Partition the candle tables by month, so queries and merges can skip old months.
+3. Add a change timestamp in PostgreSQL. "Newer than the last candle" is not enough: a backfill adds old candles, and the executor updates old `signals` and `orders`.
+4. Load only the changed rows into a temporary table, then `MERGE` it into the target on the primary key. A rerun then updates the same rows instead of adding copies.
+
 ## Data model
 
 In PostgreSQL:
+
+![PostgreSQL data model: every table and the v_trades view with their columns, keys and relationships](docs/images/data-model-postgres.png)
+
+<details><summary>Mermaid source</summary>
 
 ```mermaid
 erDiagram
@@ -276,11 +299,17 @@ erDiagram
     }
 ```
 
+</details>
+
 A signal that needs a trade starts as `pending`. It becomes `expired` if it gets too old, or `sending` while the executor works on it, and then `sent`, `skipped` or `failed`. An order closed by crash recovery has no `retcode` or `latency_sec`, because the broker's answer was lost. `v_trades` is a view over `orders` and `deals`. `executor_heartbeat` holds one row, the time the executor last finished a round. A `schema_migrations` table records which files in `sql/` have already been applied.
 
 `signals` has no foreign key to `prices` on purpose: it is the history of what the system decided, so it must survive when prices are rebuilt. Prices are `NUMERIC` to stay exactly as the broker sent them, and warm-up indicator values are `NULL`, not `0`.
 
 In BigQuery, the `mart` dataset is a star schema built from views:
+
+![BigQuery star schema: five fact views joined to dim_date and dim_hour, with every column](docs/images/data-model-mart.png)
+
+<details><summary>Mermaid source</summary>
 
 ```mermaid
 erDiagram
@@ -380,6 +409,8 @@ erDiagram
         string session "Asia, London, New York, Other"
     }
 ```
+
+</details>
 
 | Fact | One row is | Main measures |
 |---|---|---|
