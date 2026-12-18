@@ -5,7 +5,7 @@ Every result is saved to quality_checks. Exits with an error if a "fail" check
 finds a problem, so the following pipeline steps do not run.
 """
 import pandas as pd
-
+from pipeline.alert import send
 from pipeline.db import get_engine, load_to_db
 
 # fail = the data cannot be trusted, stop here. warn = record it and carry on.
@@ -73,6 +73,9 @@ if __name__ == "__main__":
         rows.append({"check_name": name, "severity": SEVERITY[name], "n_rows": int(count)})
         if SEVERITY[name] == "fail" and count > 0:
             failed = True
+        # warn does not stop the run, but the chat channel should still hear about it.
+        if SEVERITY[name] == "warn" and count > 0:
+            send(f"WARN: {name} = {count}")
 
     # Save first, so a failing run still leaves a record of why.
     load_to_db(pd.DataFrame(rows), INSERT_CHECK)
